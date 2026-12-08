@@ -216,6 +216,11 @@ Existing `debug/` transcript references remain required and are never migrated.
 | `dashboard.py`, `workspace.py`, `static/` | Local HTTP API, per-run workers, Chat/Knowledge frontend |
 | `conversation.py` | Durable message inbox, delivery accounting, stop boundaries |
 
+The frontend uses native ES modules: `dashboard.js` owns selection and polling,
+`chat.js` owns conversation and execution controls, `knowledge.js` owns documents
+and citations, and `navigation.js` owns the sidebar and research setup form.
+Modules receive snapshots and callbacks; they do not share mutable application state.
+
 Prompts and runtime skills remain under `src/research_agent/`. Fortanix reference
 Markdown lives under `examples/reference/fortanix/` and is not loaded at runtime.
 Full-history retention tests are in `tests/test_history.py`.

@@ -42,16 +42,16 @@ button {
   transition: background .12s;
 }
 
-button: hover:not(:disabled) {
+button:hover:not(:disabled) {
   background: var(--raised);
 }
 
-button: disabled {
+button:disabled {
   opacity: .4;
   cursor: default;
 }
 
-button: focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus-visible,summary:focus-visible {
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus-visible,summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -80,7 +80,7 @@ textarea {
   line-height: 1.6;
 }
 
-input: :placeholder,textarea::placeholder {
+input::placeholder,textarea::placeholder {
   color: #87918f;
 }
 
@@ -764,7 +764,7 @@ dialog {
   padding: 28px;
 }
 
-dialog: :backdrop {
+dialog::backdrop {
   background: #000a;
 }
 

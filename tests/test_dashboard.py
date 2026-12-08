@@ -56,12 +56,24 @@ def test_http_allowlist_and_rebinding(tmp_path: Path) -> None:
                 ("/api/state?run=orientation_test", 200),
                 ("/api/state?run=../outside", 400),
                 ("/run.json", 404),
+                ("/static/chat.js", 404),
+                ("/package.json", 404),
+                ("/../storage.py", 404),
                 ("/api/state?run=.env", 400),
             ]:
                 connection.request("GET", path)
                 response = connection.getresponse()
                 assert response.status == expected
                 response.read()
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            assert b'<script type="module" src="/dashboard.js">' in response.read()
+            for module in ("dashboard", "chat", "knowledge", "navigation"):
+                connection.request("GET", f"/{module}.js")
+                response = connection.getresponse()
+                assert response.status == 200
+                assert response.getheader("Content-Type") == "text/javascript"
+                assert b"export function" in response.read()
             connection.request("GET", "/api/runs", headers={"Host": "attacker.test"})
             response = connection.getresponse()
             assert response.status == 403

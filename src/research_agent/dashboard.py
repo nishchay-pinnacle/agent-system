@@ -269,7 +269,13 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
             try:
-                if parsed.path in {"/dashboard.js", "/dashboard.css"}:
+                if parsed.path in {
+                    "/dashboard.js",
+                    "/chat.js",
+                    "/knowledge.js",
+                    "/navigation.js",
+                    "/dashboard.css",
+                }:
                     body = (
                         files("research_agent")
                         .joinpath("static" + parsed.path)
