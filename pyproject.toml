@@ -45,7 +45,7 @@ no_implicit_optional = true
 testpaths = ["tests"]
 
 # Firecrawl 4.54.0 ships annotations without a py.typed marker. Only this SDK
-# is exempt from import analysis; its responses are validated at tools.py.
+# is exempt from import analysis; its responses are validated at providers.py.
 [[tool.mypy.overrides]]
 module = ["firecrawl", "firecrawl.*"]
 ignore_missing_imports = true

@@ -10,14 +10,8 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from pydantic import JsonValue
 
-from research_agent.storage import (
-    ContinuationDecision,
-    Run,
-    local_path,
-    read_json,
-    run_directory,
-    save_json,
-)
+from research_agent.models import ContinuationDecision, Run
+from research_agent.storage import local_path, read_json, run_directory, save_json
 
 
 def render_profile(content: str) -> str:

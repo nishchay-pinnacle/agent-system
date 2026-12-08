@@ -7,8 +7,9 @@ from pydantic import JsonValue
 from test_orientation import FakeModel, FakePages
 from test_research import ResearchModel
 
-from research_agent import agent, main
-from research_agent.storage import RESEARCH_START, Inputs, Run, read_json
+from research_agent import agent, lifecycle, main
+from research_agent.models import Inputs, Run
+from research_agent.storage import RESEARCH_START, read_json
 
 INPUTS = Inputs(
     company="Example",
@@ -206,7 +207,7 @@ def test_fresh_resume_across_automatic_handoff(
 
     with monkeypatch.context() as patch:
         if boundary == "after_snapshot":
-            patch.setattr(agent, "save_json", interrupted_snapshot)
+            patch.setattr(lifecycle, "save_json", interrupted_snapshot)
         else:
             patch.setattr(main, "begin_research", interrupted_begin)
         assert main.main(START) == 1

@@ -4,7 +4,8 @@ import pytest
 from test_orientation import FakeModel, FakePages
 
 from research_agent import main
-from research_agent.storage import Inputs, read_json
+from research_agent.models import Inputs
+from research_agent.storage import read_json
 
 
 def test_start_and_resume_cli_with_fake_providers(
@@ -92,7 +93,7 @@ def test_cli_requires_explicit_model(
 def test_token_totals_restore_without_double_counting(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from research_agent.cli import CLI
+    from research_agent.events import Activity
     from research_agent.storage import save_json
 
     save_json(
@@ -101,7 +102,7 @@ def test_token_totals_restore_without_double_counting(
         {"usage": {"input_tokens": 100, "output_tokens": 20}},
     )
     save_json(tmp_path, "debug/call-0002.response.json", {"usage": None})
-    display = CLI(tmp_path)
+    display = Activity(tmp_path)
     display.model_result(
         {
             "input_tokens": 50,
@@ -126,10 +127,11 @@ def test_tool_presentation_is_readable_and_http_logs_are_quiet(
 ) -> None:
     import logging
 
-    from research_agent.cli import CLI, configure_logging
+    from research_agent.cli import configure_logging
+    from research_agent.events import Activity
 
     configure_logging()
-    display = CLI()
+    display = Activity()
     display.tool_call("read_page", '{"url":"https://example.com/product"}')
     display.tool_result(
         "read_page", {"source": "sources/example.md", "content": "evidence " * 1000}
@@ -153,8 +155,9 @@ def test_summary_keeps_failed_requests_and_usage_across_resume(
 ) -> None:
     from test_orientation import execute, setup_run
 
-    from research_agent.cli import CLI
-    from research_agent.storage import Run, save_json
+    from research_agent.events import Activity
+    from research_agent.models import Run
+    from research_agent.storage import save_json
 
     directory, run, model, pages = setup_run(tmp_path)
     pages.fail_map = True
@@ -166,7 +169,7 @@ def test_summary_keeps_failed_requests_and_usage_across_resume(
         response["usage"] = {"input_tokens": 100, "output_tokens": 20}
         save_json(directory, f"debug/{path.name}", response)
     capsys.readouterr()
-    CLI(directory).summary(directory, "Incomplete")
+    Activity(directory).summary(directory, "Incomplete")
     output = capsys.readouterr().out
     assert "Run summary · Incomplete" in output
     assert "Total tokens (reported): 600" in output
@@ -174,7 +177,7 @@ def test_summary_keeps_failed_requests_and_usage_across_resume(
     assert "Total API requests: 8" in output
     reopened = Run.model_validate(read_json(directory, "run.json"))
     execute(directory, reopened, FakeModel(run.inputs), FakePages())
-    CLI(directory).summary(directory, "Complete")
+    Activity(directory).summary(directory, "Complete")
     output = capsys.readouterr().out
     assert "Total tokens (reported): 600" in output
     assert "Firecrawl requests: 2 scrape · 2 map" in output
@@ -186,19 +189,19 @@ def test_summary_marks_old_firecrawl_counts_as_unavailable(
 ) -> None:
     from test_orientation import setup_run
 
-    from research_agent.cli import CLI
+    from research_agent.events import Activity
     from research_agent.storage import save_run
 
     directory, run, _, _ = setup_run(tmp_path)
     save_run(directory, run)
     (directory / "debug/firecrawl-counts.json").unlink()
-    CLI(directory).summary(directory, "Incomplete")
+    Activity(directory).summary(directory, "Incomplete")
     assert "earlier Firecrawl calls unavailable" in capsys.readouterr().out
 
 
 def test_byte_limit_settings_and_cli_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     from research_agent.cli import parser
-    from research_agent.storage import Settings
+    from research_agent.models import Settings
 
     monkeypatch.setenv("OPENAI_MODEL", "gpt-6-astra")
     monkeypatch.setenv("RESEARCH_MAX_INPUT_BYTES", "1234567")

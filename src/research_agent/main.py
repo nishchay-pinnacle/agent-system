@@ -7,27 +7,25 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
-from research_agent.agent import (
-    OpenAIModel,
+from research_agent.agent import run_agent
+from research_agent.cli import configure_logging, parser
+from research_agent.events import Activity
+from research_agent.lifecycle import (
+    activate_research,
     begin_research,
     initialize_prompts,
-    run_agent,
 )
-from research_agent.cli import CLI, configure_logging, parser
+from research_agent.models import Inputs, Run, Settings, WorkflowIntent
+from research_agent.providers import FirecrawlPages, OpenAIModel
 from research_agent.storage import (
     RESEARCH_START,
-    Inputs,
-    Run,
-    Settings,
-    WorkflowIntent,
-    activate_research,
     local_path,
     read_json,
     run_directory,
     run_lock,
     save_run,
 )
-from research_agent.tools import FirecrawlPages, OrientationTools
+from research_agent.tools import ResearchTools
 
 
 def environment_settings() -> Settings:
@@ -58,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     load_dotenv(Path.cwd() / ".env", override=False)
     configure_logging()
-    display = CLI()
+    display = Activity()
     directory: Path | None = None
     summary_ready = False
     stage = "Orientation"
@@ -144,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(
                     f"Set OPENAI_API_KEY and FIRECRAWL_API_KEY; {run.stage} is incomplete"
                 )
-            tools = OrientationTools(
+            tools = ResearchTools(
                 directory,
                 run.inputs,
                 run.settings,
@@ -164,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
                     index_result_limit=args.index_result_limit,
                 )
                 stage = "Research"
-            display = CLI(directory)
+            display = Activity(directory)
             summary_ready = True
             display.event(
                 "Research",

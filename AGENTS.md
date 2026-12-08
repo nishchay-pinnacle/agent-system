@@ -5,7 +5,8 @@
 This project is one local company research agent with orientation and explicit HTML
 research stages, runtime-loaded skills, LangGraph SQLite checkpoints and run-local
 files. Keep orientation-only start/resume available. Both stages retain every exchange across handoff and resume without compaction or
-truncation. Keep the read-only localhost dashboard lightweight. Do not add subagents,
+truncation. Keep the localhost dashboard lightweight, including its existing
+continuation decisions. Do not add subagents,
 external search, PDF/media processing,
 approval flows, queues, services or a memory framework without a new request.
 
@@ -13,6 +14,12 @@ Continue a completed orientation explicitly:
 `uv run python -m research_agent.main research --run-id orientation_YOUR_RUN_ID --model-calls 30 --page-budget 20 --max-input-bytes 1000000`.
 Resume either stage with `uv run python -m research_agent.main resume --run-id orientation_YOUR_RUN_ID`.
 Research allowances are additional at transition; resume overrides are total ceilings.
+
+Runtime boundaries: `agent.py` owns execution, `lifecycle.py` owns transitions and
+continuation, `requests.py` assembles model input, and `providers.py` wraps SDKs.
+`tools.py` dispatches to `sources.py` and `artifacts.py`; `models.py` holds schemas,
+`storage.py` handles files, and `events.py` records activity separately from
+`terminal.py`. Preserve persisted paths (including required `debug/` transcripts).
 
 ## Working approach
 
@@ -92,6 +99,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src/research_agent
 uv run pytest
+node tests/dashboard_polling.cjs
 ```
 
 Use targeted pytest paths for localized changes. For documentation-only changes,

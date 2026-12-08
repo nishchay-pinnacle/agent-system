@@ -229,7 +229,7 @@ def clean_html(raw: str, page_url: str, source_id: str) -> HTMLResult:
     base = soup.find("base", href=True)
     if base:
         # Validate captured base URLs before resolving links.
-        from research_agent.storage import public_url
+        from research_agent.urls import public_url
 
         try:
             candidate_base = urljoin(page_url, attr(base, "href"))

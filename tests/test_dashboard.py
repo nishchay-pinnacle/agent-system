@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from test_orientation import execute, setup_run
 
-from research_agent.cli import CLI
 from research_agent.dashboard import events, handler, state
+from research_agent.events import Activity
 from research_agent.storage import save_json
 
 
@@ -19,7 +19,7 @@ def test_state_events_and_legacy_fields(tmp_path: Path) -> None:
     execute(directory, run, model, pages)
     first = events(directory, 0)
     assert first["events"] and first["offset"] > 0
-    CLI(directory).event(
+    Activity(directory).event(
         "Test", "New", {"nested": {"api_key": "sensitive", "text": "safe"}}
     )
     update = events(directory, first["offset"])
@@ -123,7 +123,8 @@ def test_markdown_profile_renders_structure_without_executable_html(
 def test_continuation_endpoint_checks_origin_request_and_allowances(
     tmp_path: Path,
 ) -> None:
-    from research_agent.storage import ContinuationRequest, read_json, save_run
+    from research_agent.models import ContinuationRequest
+    from research_agent.storage import read_json, save_run
 
     directory, run, _, _ = setup_run(tmp_path)
     run.continuation = ContinuationRequest(

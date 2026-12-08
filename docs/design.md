@@ -1,9 +1,12 @@
 # Company research design
 
 One agent runs orientation and research using the existing model → tool LangGraph
-loop. `main.py` coordinates automatic/explicit handoff and resume; `cli.py` handles
-terminal output and appends sanitized activity to `events.jsonl`. Skills hold
-research judgment. Tools implement validation, persistence, and stopping mechanics.
+loop in `agent.py`. `main.py` coordinates commands; `lifecycle.py` handles frozen
+instructions, automatic/explicit handoff, and continuation decisions. `requests.py`
+assembles full history; `providers.py` owns SDK calls. `tools.py` dispatches to
+`Sources` and `ResearchArtifacts`. Shared schemas live in `models.py`, filesystem
+operations in `storage.py`, and URL validation in `urls.py`. `events.py` sanitizes
+and records activity; `terminal.py` renders it. Skills hold research judgment.
 
 ## Evidence and questions
 
@@ -70,6 +73,12 @@ exactly-once execution. Existing SDK timeouts/retries remain bounded. Budget/con
 exhaustion, corruption, and provider errors preserve incomplete work. Correctable
 tool input errors return to the model within the remaining allowance.
 
+Per-turn response, tool-result, and budget files under `debug/` are durable
+conversation records. Per-call requests duplicate turn requests; per-call responses
+also supply usage and provider metadata. No transcript or diagnostic paths are
+relocated. Current commands use `data/runs/`; existing `data/jobs/` is unreferenced
+by this code and remains untouched.
+
 Legacy run versions are rejected before parsing their old settings or executing
 frozen prompts. No data migration, reset, or token-to-byte reinterpretation occurs.
 The dashboard reads raw saved metadata so legacy artifacts remain viewable.
@@ -78,7 +87,10 @@ The dashboard reads raw saved metadata so legacy artifacts remain viewable.
 
 `dashboard.py` serves one static HTML document and three JSON GET endpoints on
 127.0.0.1 only: run listing, current state, and incremental events. Host validation
-blocks DNS rebinding, no CORS is enabled, and no write endpoint exists. Run IDs and
+blocks DNS rebinding and no CORS is enabled. The existing same-origin
+`POST /api/continuation` validates and saves a decision for the pending request;
+the research process applies allowances once. The dashboard does not execute
+research or launch processes. Run IDs and
 artifact paths use the existing traversal/symlink protections. Only explicit saved
 artifact types are exposed; credentials, captures, arbitrary debug files, and
 SQLite files are not served. Scraped content is inserted as text. Profiles use the installed Markdown parser
@@ -96,7 +108,7 @@ and legacy counters remain unavailable, with response coverage shown separately.
 ## Existing scope
 
 HTML cleaning, URL authorization, source hash validation, atomic writes, local run
-locking, provider boundaries, and CLI accounting are reused. Search is local any-
+locking, provider boundaries, and activity accounting are reused. Search is local any-
 term substring matching ranked by matched-term count then URL, with required phrase,
 whole-URL filter, and pagination. It never fetches its results. Company scope and
 linked-resource restrictions remain unchanged. No subagents, external search,

@@ -6,18 +6,17 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from research_agent.agent import initialize_prompts, run_agent
+from research_agent.agent import run_agent
+from research_agent.lifecycle import initialize_prompts
+from research_agent.models import Capture, Entry, Inputs, Run, Settings
 from research_agent.storage import (
-    Inputs,
-    Run,
-    Settings,
     local_path,
     read_json,
     run_directory,
     save_json,
     source_id,
 )
-from research_agent.tools import Capture, Entry, OrientationTools
+from research_agent.tools import ResearchTools
 
 
 class FakePages:
@@ -134,7 +133,7 @@ def execute(directory: Path, run: Run, model: FakeModel, pages: FakePages) -> No
         directory,
         run,
         model,
-        OrientationTools(directory, run.inputs, run.settings, pages),
+        ResearchTools(directory, run.inputs, run.settings, pages),
     )
 
 
@@ -263,29 +262,31 @@ def test_saved_capture_reused_after_cleaning_interruption(tmp_path: Path) -> Non
         f"sources/{source_id(url)}.capture.json",
         Capture(markdown="Saved evidence, Pro required.").model_dump(),
     )
-    result = OrientationTools(directory, run.inputs, run.settings, pages).read_page(url)
+    result = ResearchTools(
+        directory, run.inputs, run.settings, pages
+    ).sources.read_page(url)
     assert result["content"] == "Saved evidence, Pro required."
     assert not pages.scraped
 
 
 def test_tool_scope_arguments_and_paths(tmp_path: Path) -> None:
     directory, run, _, pages = setup_run(tmp_path)
-    tools = OrientationTools(directory, run.inputs, run.settings, pages)
+    tools = ResearchTools(directory, run.inputs, run.settings, pages)
     with pytest.raises(ValueError, match="supplied"):
-        tools.read_page("https://example.com/extra")
+        tools.sources.read_page("https://example.com/extra")
     with pytest.raises(ValueError):
         tools.execute(
             "read_page", '{"url":"https://example.com/", "destination":"../outside"}'
         )
     with pytest.raises(ValueError):
-        tools.update_profile("premature profile")
+        tools.artifacts.update_profile("premature profile")
     with pytest.raises(ValueError):
         run_directory(tmp_path, "../escape")
     with pytest.raises(ValueError):
         local_path(directory, "../escape")
     (directory / "sources").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError):
-        tools.read_page(run.inputs.company_url)
+        tools.sources.read_page(run.inputs.company_url)
     assert not pages.scraped
 
 
@@ -308,7 +309,7 @@ def test_unusable_captures_never_become_evidence(
         capture.model_dump(),
     )
     with pytest.raises(ValueError, match="unusable"):
-        OrientationTools(directory, run.inputs, run.settings, pages).read_page(
+        ResearchTools(directory, run.inputs, run.settings, pages).sources.read_page(
             run.inputs.company_url
         )
     assert not (
@@ -361,9 +362,9 @@ def test_conversion_failure_falls_back_to_saved_markdown(
     monkeypatch.setattr(
         html_cleaning, "render_markdown", lambda text: "lost protected blocks"
     )
-    result = OrientationTools(directory, run.inputs, run.settings, pages).read_page(
-        run.inputs.company_url
-    )
+    result = ResearchTools(
+        directory, run.inputs, run.settings, pages
+    ).sources.read_page(run.inputs.company_url)
     assert result["content"] == "Saved fallback evidence"
     metadata = read_json(directory, f"sources/{source_id(run.inputs.company_url)}.json")
     assert "protected block" in str(metadata["fallback_reasons"])
@@ -372,7 +373,7 @@ def test_conversion_failure_falls_back_to_saved_markdown(
 def test_sdk_output_with_null_optionals_replays_after_resume(tmp_path: Path) -> None:
     from openai.types.responses import ResponseFunctionToolCall
 
-    from research_agent.agent import CREATE_PARAMS
+    from research_agent.providers import CREATE_PARAMS
 
     class SDKModel(FakeModel):
         def generate(self, request: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -438,17 +439,20 @@ def test_rejected_profile_can_be_corrected_after_resume(
 
     model = CorrectingModel(run.inputs)
     if budget == 7:
+        from research_agent.artifacts import ResearchArtifacts
 
-        class LegacyTools(OrientationTools):
+        class LegacyArtifacts(ResearchArtifacts):
             def update_profile(self, content: str) -> dict[str, JsonValue]:
                 raise ValueError("Legacy citation rejection")
 
+        legacy_tools = ResearchTools(directory, run.inputs, run.settings, pages)
+        legacy_tools.artifacts = LegacyArtifacts(legacy_tools.sources)
         with pytest.raises(ValueError, match="Legacy citation rejection"):
             run_agent(
                 directory,
                 run,
                 model,
-                LegacyTools(directory, run.inputs, run.settings, pages),
+                legacy_tools,
             )
         assert not (directory / "debug/turn-0002.tool.json").exists()
         run = Run.model_validate(read_json(directory, "run.json"))

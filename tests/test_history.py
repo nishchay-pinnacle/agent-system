@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from test_orientation import FakeModel, FakePages, execute, setup_run
 
-from research_agent.storage import Run, read_json
+from research_agent.models import Run
+from research_agent.storage import read_json
 
 
 def test_orientation_retains_source_profile_and_question_exchanges_on_resume(

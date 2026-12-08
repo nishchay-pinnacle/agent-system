@@ -7,10 +7,10 @@ import pytest
 import requests
 from openai import OpenAI
 
-from research_agent import agent, tools
-from research_agent.agent import OpenAIModel, definitions
-from research_agent.storage import Settings
-from research_agent.tools import FirecrawlPages
+from research_agent import providers
+from research_agent.models import Settings
+from research_agent.providers import FirecrawlPages, OpenAIModel
+from research_agent.requests import definitions
 
 
 def test_openai_sdk_sends_exact_model_and_tools(
@@ -49,7 +49,7 @@ def test_openai_sdk_sends_exact_model_and_tools(
             max_retries=0,
         )
 
-    monkeypatch.setattr(agent, "OpenAI", client)
+    monkeypatch.setattr(providers, "OpenAI", client)
     result = OpenAIModel("fake-key", 12).generate(
         {
             "model": "explicit-test-model",
@@ -116,7 +116,7 @@ def test_firecrawl_sdk_scrape_map_options_and_capture_fields(
         return response
 
     monkeypatch.setattr(requests, "post", post)
-    monkeypatch.setattr(tools, "public_url", lambda url, resolve=False: url)
+    monkeypatch.setattr(providers, "public_url", lambda url, resolve=False: url)
     provider = FirecrawlPages("fake-key", Settings(model="unused", timeout_seconds=12))
     capture = provider.scrape("https://example.com/")
     assert capture.raw_html == "<html><p>Evidence</p></html>"
@@ -135,7 +135,8 @@ def test_provider_context_error_preserves_progress_and_resume(
 ) -> None:
     from test_orientation import FakeModel, FakePages, execute, setup_run
 
-    from research_agent.storage import Run, read_json
+    from research_agent.models import Run
+    from research_agent.storage import read_json
 
     directory, run, model, pages = setup_run(tmp_path, max_model_calls=3)
     with pytest.raises(ValueError, match="limit exhausted"):
@@ -164,7 +165,7 @@ def test_provider_context_error_preserves_progress_and_resume(
             max_retries=0,
         )
 
-    monkeypatch.setattr(agent, "OpenAI", client)
+    monkeypatch.setattr(providers, "OpenAI", client)
     with pytest.raises(RuntimeError, match="Input was not truncated"):
         execute(directory, run, OpenAIModel("fake", 12), FakePages())
     assert run.status == "incomplete" and run.model_calls == 4

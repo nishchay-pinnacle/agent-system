@@ -156,8 +156,11 @@ Runs live in `data/runs/<run_id>/`:
 - `run.json` (version 3), `profile.md`, `questions.json`, `source_index.json`, and
   `site_index.json`: state, findings, priorities, source IDs, and discovery leads.
 - `sources/`: complete cleaned Markdown, captures, hashes, and failed captures.
-- `events.jsonl`: sanitized CLI events used for incremental dashboard polling.
+- `events.jsonl`: sanitized activity events used for incremental dashboard polling.
 - `debug/`: requests, responses, full tool results, usage, request byte size, failures.
+  Turn response/tool/budget records are required conversation history referenced by
+  checkpoints, not disposable logs. Per-call requests duplicate per-turn requests;
+  call responses also retain provider metadata and usage. Paths remain unchanged.
 - `checkpoints.sqlite`, `research/checkpoints.sqlite`: same run ID, transcript
   references rather than large payloads. Research starts with orientation history.
 - `system.md`, `user.json`, `research/start.json`, `research/user.json`: frozen
@@ -169,6 +172,28 @@ cannot resume under the new schemas or frozen prompts. Start a new run; there is
 no automatic migration. `.env`, `.venv`, and `data/` are ignored. Run artifacts
 contain private research/transcripts; only one writer may hold a run's local lock.
 
+`data/jobs/` also contains older saved work in this checkout. Current code reads
+`data/runs/`; it has no `jobs/` reader or migration. Both directories are preserved.
+
+## Code layout
+
+| Module | Responsibility |
+| --- | --- |
+| `main.py`, `cli.py` | CLI orchestration, arguments, logging |
+| `agent.py` | Model/tool loop and LangGraph checkpoints |
+| `lifecycle.py` | Frozen instructions, stage transitions, continuation decisions |
+| `requests.py`, `providers.py` | Full-history requests/tool schemas; SDK boundaries |
+| `tools.py` | Stage-specific argument validation and dispatch |
+| `sources.py` | Retrieval, caching, discovery, URL permissions, citation integrity |
+| `artifacts.py` | Profiles, questions, completion validation and writes |
+| `models.py`, `storage.py`, `urls.py` | Pydantic schemas; local files/locks/counters; URL validation |
+| `events.py`, `terminal.py` | Shared sanitized activity and usage; terminal rendering |
+| `dashboard.py`, `static/` | Saved-state HTTP API and existing frontend |
+
+Prompts and runtime skills remain under `src/research_agent/`. Fortanix reference
+Markdown lives under `examples/reference/fortanix/` and is not loaded at runtime.
+Full-history retention tests are in `tests/test_history.py`.
+
 ## Verification
 
 ```bash
@@ -176,7 +201,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src/research_agent
 uv run pytest
-# Optional standalone scheduler regression (Node.js; no packages):
+# Standalone scheduler regression (Node.js; no packages):
 node tests/dashboard_polling.cjs
 ```
 
