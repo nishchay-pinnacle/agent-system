@@ -100,7 +100,10 @@ continuation waiting; it does not cancel an in-flight external call.
 
 Assistant text and zero/one tool calls are supported. Ordinary progress text keeps
 the loop running. `wait_for_operator` ends an execution with waiting status. A new
-message resumes that wait with the previous full history. Completed research uses
+message resumes that wait with the previous full history. Message receipt and worker
+retirement share a lock: a reply at the waiting/exit boundary is either drained by
+the current worker (including after handoff) or starts a successor after the run
+lock is released. Stopped and completed runs still require explicit resume. Completed research uses
 explicit follow-up sessions, retaining original completion records and separate
 checkpoints. Answer-only follow-ups wait without requiring artifacts. Research
 follow-ups still require the existing finish validation. Content-addressed versions
@@ -115,7 +118,15 @@ the artifact allowlist. HTML, CSS, and JavaScript are separate static files.
 The browser retains its serialized one-second polling scheduler, incremental event
 cursor and generation checks, including A → B → A switches. Conversation entries
 are appended without replacing expanded entries. Drafts and retry IDs are stored
-per run in localStorage. Source/document fetches also reject stale selections.
+per run in localStorage. A successful send removes a persisted draft only if it
+still matches the sent text. Scroll positions and expanded activity survive run
+switching and browser refresh. Source/document fetches also reject stale selections.
+
+Company navigation is a projection of existing run metadata, not a new campaign
+entity. Runs, products, conversations, and evidence remain separate. The API adds
+small navigation metadata and safely rendered assistant Markdown without changing
+saved events. Knowledge filters metadata locally and fetches document bodies only
+when opened or changed; the composer stays inside Chat.
 
 ## Existing scope
 

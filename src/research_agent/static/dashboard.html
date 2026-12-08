@@ -1,92 +1,50 @@
 <!DOCTYPE html>
 <html lang="en">
- <head>
-  <meta charset="utf-8"/>
-  <meta content="width=device-width,initial-scale=1" name="viewport"/>
-  <title>
-   Research workspace
-  </title>
-  <link href="/dashboard.css" rel="stylesheet"/>
-  <script defer="" src="/dashboard.js">
-  </script>
- </head>
- <body>
-  <aside>
-   <h1>
-    Research
-    <br/>
-    workspace
-   </h1>
-   <label for="runs">
-    Saved runs
-   </label>
-   <select id="runs" size="10">
-   </select>
-   <button id="new">
-    + New research
-   </button>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Research workspace</title>
+  <link href="/dashboard.css" rel="stylesheet">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <aside class="sidebar" aria-label="Campaigns">
+    <div class="brand"><span class="brand-mark">r.</span> Research <small>WORKSPACE</small></div>
+    <button id="new" class="new-research">＋ New research</button>
+    <div class="sidebar-label">CAMPAIGNS</div>
+    <nav id="campaigns" aria-label="Research runs"><p class="empty">Loading campaigns…</p></nav>
+    <footer>Local workspace <span>•</span> Saved on this device</footer>
   </aside>
   <main>
-   <header>
-    <div>
-     <h2 id="title">
-      Select a run
-     </h2>
-     <p id="status">
-     </p>
-    </div>
-    <div>
-     <button id="resume">
-      Resume / follow up
-     </button>
-     <button id="stop">
-      Stop
-     </button>
-    </div>
-   </header>
-   <p id="metrics">
-   </p>
-   <nav>
-    <button data-tab="chat">
-     Chat
-    </button>
-    <button data-tab="knowledge">
-     Knowledge
-    </button>
-   </nav>
-   <p id="error" role="alert">
-   </p>
-   <section id="chat">
-    <div id="activity">
-     <div id="events">
-     </div>
-    </div>
-    <div id="continuation">
-    </div>
-   </section>
-   <section hidden="" id="knowledge">
-    <div id="documents">
-    </div>
-    <article id="document">
-     Open an artifact or source.
-    </article>
-   </section>
-   <form id="composer">
-    <label for="message">
-     Message the research agent
-    </label>
-    <textarea id="message" placeholder="Ask a question or give direction…" required=""></textarea>
-    <div>
-     <small>
-      Saved immediately. Delivered at the next model-call boundary. Resume when paused.
-     </small>
-     <button>
-      Send
-     </button>
-    </div>
-   </form>
-   <select hidden="" id="filter">
-   </select>
+    <header class="main-header">
+      <div class="heading"><h1 id="title">Research workspace</h1><span id="status" role="status">No run selected</span></div>
+      <p id="scope">Your research, in one place</p>
+      <div class="header-bottom">
+        <nav class="tabs" aria-label="Workspace views">
+          <button data-tab="chat" aria-pressed="true">Chat</button>
+          <button data-tab="knowledge" aria-pressed="false">Knowledge</button>
+        </nav>
+        <p id="metrics"></p>
+      </div>
+    </header>
+    <p id="error" role="alert"></p>
+    <section id="chat" aria-label="Conversation">
+      <div id="activity" tabindex="0" aria-label="Conversation and activity">
+        <div id="chat-empty" class="welcome"><span class="eyebrow">RESEARCH WORKSPACE</span><h2>A place to think with your research.</h2><p>Select a run to review the conversation, or start research into a company and product.</p></div>
+        <div id="events"></div>
+      </div>
+      <div id="continuation"></div>
+      <form id="composer">
+        <label class="sr-only" for="message">Message the research agent</label>
+        <textarea id="message" rows="2" placeholder="Ask a question or guide the research…" required></textarea>
+        <div class="composer-actions"><small id="delivery">Messages are saved before delivery.</small><div class="buttons"><button type="button" id="stop">Stop</button><button type="button" id="resume">Resume</button><button id="send" class="primary">Send <span aria-hidden="true">↑</span></button></div></div>
+      </form>
+    </section>
+    <section id="knowledge" hidden aria-label="Knowledge">
+      <div class="document-browser"><label class="sr-only" for="document-filter">Find artifacts or sources</label><input id="document-filter" type="search" placeholder="Find in Knowledge…"><nav id="documents" aria-label="Artifacts and sources"></nav></div>
+      <article id="document" tabindex="0"><div class="empty-document"><span class="eyebrow">KNOWLEDGE</span><h2>Open a document</h2><p>Artifacts and saved sources appear here as research progresses.</p></div></article>
+    </section>
   </main>
   <dialog id="start">
    <form id="start-form">
@@ -164,5 +122,5 @@
     </p>
    </form>
   </dialog>
- </body>
+</body>
 </html>

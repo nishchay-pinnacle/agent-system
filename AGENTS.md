@@ -104,6 +104,7 @@ uv run mypy src/research_agent
 uv run pytest
 node tests/dashboard_polling.cjs
 node tests/workspace_messages.cjs
+node tests/dashboard_navigation.cjs
 ```
 
 Use targeted pytest paths for localized changes. For documentation-only changes,

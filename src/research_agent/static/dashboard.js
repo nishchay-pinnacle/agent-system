@@ -5,10 +5,9 @@ function el(tag,text){
   if(text!==undefined)node.textContent=text;
   return node
 }
-let run='',generation=0,offset=0,last='',data={
-}
-,tab='chat',documentGeneration=0;
+let run='', generation=0, offset=0, last='', data={}, tab='chat', documentGeneration=0;
 const expanded=new Set();
+let navigation=[], navigationSignature='', restorePosition=null;
 let openedDocument='',openedRevision='',submitting=false;
 function draftKey(){
   return 'research-draft:'+run
@@ -19,7 +18,13 @@ function resetConversation(){
   openedRevision='';
   localStorage.setItem('research-selected',run);
   $('message').value=localStorage.getItem(draftKey())||'';
-  $('document').textContent='Open an artifact or source.'
+  $('document').replaceChildren();
+  const empty=el('div');empty.className='empty-document';
+  empty.append(el('small','KNOWLEDGE'),el('h2','Open a document'),el('p','Choose an artifact or saved source. New research will appear here as it is saved.'));
+  $('document').append(empty);
+  $('documents').dataset.signature='';
+  $('continuation').dataset.signature='';
+  $('document-filter').value=''
 }
 function place(node,time){
   node.dataset.time=time||'';
@@ -38,6 +43,7 @@ function citations(node){
     for(const part of parts){
       if(/^\[S/.test(part)){
         const b=el('button',part);
+        b.className='citation';
         b.onclick=()=>openSource(part.slice(1,-1));
         frag.append(b)
       }
@@ -46,70 +52,173 @@ function citations(node){
     text.replaceWith(frag)
   }
 }
+function displayTime(value){
+  const date=new Date(value);
+  return Number.isNaN(date.getTime())?value:date.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+}
+function versionOriginal(name){
+  const original=name.split('/')[1];
+  return original==='research_completion.json'?'research/completion.json':original;
+}
+function artifactTitle(name){
+  const titles={'profile.md':'Product profile','questions.json':'Research questions','research/interview.md':'Interview questions','research/completion.json':'Research completion'};
+  if(name.startsWith('versions/'))return artifactTitle(versionOriginal(name))+' · earlier version';
+  if(titles[name])return titles[name];
+  const base=name.split('/').at(-1).replace(/\.(md|json|txt)$/, '').replace(/[_-]/g,' ');
+  return base.charAt(0).toUpperCase()+base.slice(1);
+}
+function domain(url){
+  try{return new URL(url).hostname.replace(/^www\./,'')}catch{return ''}
+}
+function statusLabel(status){
+  return ({complete:'Completed',waiting:'Waiting for you',incomplete:'Paused / interrupted',stopped:'Stopped',failed:'Failed'})[status]||status||'Saved';
+}
 function activityEntry(event){
+  $('chat-empty').hidden=true;
   if(event.kind==='Assistant'){
-    const n=el('div');
+    const n=el('div'),body=el('div');
     n.className='message assistant';
-    n.append(el('small','Agent'),el('p',event.name),el('time',event.time));
+    body.className='markdown';
+    if(event.html)body.innerHTML=event.html; // Sanitized by the local Markdown renderer.
+    else body.textContent=event.name;
+    n.append(el('small','RESEARCH AGENT'),body,el('time',displayTime(event.time)));
     citations(n);
     place(n,event.time);
-    return
+    return;
   }
-  const d=el('details');
-  d.append(el('summary',`${event.kind} · ${event.name}`),el('time',event.time),el('pre',JSON.stringify(event.details,null,2)));
+  const d=el('details'),summary=el('summary');
+  d.className='activity-entry';
+  summary.append(el('strong',event.kind),document.createTextNode(' · '+event.name));
+  d.append(summary,el('time',event.time),el('pre',JSON.stringify(event.details||{},null,2)));
+  const key=JSON.stringify([event.time,event.kind,event.name]);
+  d.open=expanded.has(key);
+  const selected=run;
+  d.ontoggle=()=>{
+    if(run!==selected)return;
+    if(d.open)expanded.add(key);else expanded.delete(key);
+    localStorage.setItem('research-expanded:'+selected,JSON.stringify([...expanded]));
+  };
   if(['update_profile','update_questions','finish_research'].includes(event.name)){
-    const b=el('button','View Knowledge');
-    b.onclick=()=>{
-      tab='knowledge';
-      render()
-    }
-    ;
-    d.append(b)
+    const b=el('button','Open updated artifact ↗');
+    b.onclick=()=>openDocument(event.name==='update_questions'?'questions.json':'profile.md').catch(showError);
+    d.append(b);
   }
-  place(d,event.time)
+  place(d,event.time);
+}
+function startResearch(company='',url=''){
+  const form=$('start-form');
+  form.elements.company.value=company;
+  form.elements.company_url.value=url;
+  $('start').showModal();
+}
+function renderNavigation(){
+  const signature=JSON.stringify([navigation,run]);
+  if(signature===navigationSignature)return;
+  navigationSignature=signature;
+  $('campaigns').replaceChildren();
+  const groups=new Map();
+  for(const entry of navigation){
+    const name=entry.company||'Older research';
+    if(!groups.has(name))groups.set(name,[]);
+    groups.get(name).push(entry);
+  }
+  for(const [company,entries] of groups){
+    const group=el('section'),heading=el('div');
+    group.className='campaign';heading.className='company-heading';
+    heading.title=company;
+    heading.append(el('span',company),el('small',String(entries.length)));
+    group.append(heading);
+    entries.sort((a,b)=>(b.created||0)-(a.created||0));
+    for(const entry of entries){
+      const button=el('button');button.className='run-link';
+      button.setAttribute('aria-current',String(entry.id===run));
+      button.title=company+' · '+(entry.product||'Research')+' · '+entry.id;
+      const date=entry.created?new Date(entry.created*1000).toLocaleDateString([], {month:'short',day:'numeric',year:'numeric'}):'Saved run';
+      button.append(el('strong',entry.product||'Research run'),el('small',date+' · '+statusLabel(entry.status)));
+      button.onclick=()=>selectRun(entry.id);
+      group.append(button);
+    }
+    const add=el('button','＋ Research this company');add.className='campaign-new';
+    add.onclick=()=>startResearch(company,entries[0].company_url||'');
+    group.append(add);$('campaigns').append(group);
+  }
+  if(!navigation.length)$('campaigns').append(el('p','No campaigns yet. Start your first research run.'));
+}
+function renderDocuments(){
+  const filter=$('document-filter').value.trim().toLowerCase();
+  const signature=JSON.stringify([data.artifacts,data.sources,openedDocument,filter]);
+  if($('documents').dataset.signature===signature)return;
+  $('documents').dataset.signature=signature;
+  $('documents').replaceChildren();
+  let count=0;
+  function add(name,title,secondary){
+    if(!(title+' '+secondary+' '+name).toLowerCase().includes(filter))return;
+    const b=el('button');b.className='document-link';
+    b.setAttribute('aria-current',String(openedDocument===name));b.title=title+' · '+name;
+    b.append(el('strong',title),el('small',secondary));
+    b.onclick=()=>openDocument(name).catch(showError);
+    $('documents').append(b);count++;
+  }
+  $('documents').append(el('h3','Artifacts'));
+  for(const name of data.artifacts||[]){
+    if(name.startsWith('sources/'))continue;
+    const version=name.startsWith('versions/');
+    if(version&&(data.artifacts||[]).includes(versionOriginal(name)))continue;
+    add(name,artifactTitle(name),version?'Saved version · '+name.split('/').at(-1).slice(0,12):'Research artifact');
+  }
+  $('documents').append(el('h3','Sources'));
+  for(const source of data.sources||[]){
+    add(source.reference,source.title||'Untitled source',source.id+' · '+domain(source.url));
+  }
+  if(!count){const empty=el('p',filter?'No matching documents.':'No documents saved yet.');empty.className='empty';$('documents').append(empty)}
 }
 function render(){
   $('chat').hidden=tab!=='chat';
   $('knowledge').hidden=tab!=='knowledge';
+  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===tab)));
+  $('message').disabled=!run;
+  $('send').disabled=!run||submitting;
+  $('chat-empty').hidden=!!$('events').children.length;
   if(!data.run){
-    $('title').textContent='Select a run';
-    return
+    $('title').textContent=run?'Loading research…':'Research workspace';
+    $('scope').textContent=run?'Opening saved conversation':'Select a campaign or start new research';
+    $('status').textContent=run?'Loading':'No run selected';
+    $('metrics').textContent='';
+    $('resume').hidden=$('stop').hidden=true;
+    $('continuation').replaceChildren();
+    renderDocuments();
+    return;
   }
   const r=data.run;
-  $('title').textContent=r.inputs?.company+' · '+r.inputs?.product;
-  $('status').textContent=data.active?(data.stopping?'Stopping after current external call…':'Running'):r.status==='incomplete'?'Paused / interrupted — Resume explicitly':r.status;
-  $('resume').disabled=!!data.active;
-  $('stop').disabled=!data.active;
+  $('title').textContent=r.inputs?.company||'Saved research';
+  $('scope').textContent=(r.inputs?.product||'Research run')+' · '+run;
+  $('scope').title=run;
+  $('status').textContent=data.active?(data.stopping?'Stopping…':'Running'):statusLabel(r.status);
+  $('resume').hidden=!!data.active;
+  $('stop').hidden=!data.active;
+  $('stop').disabled=!!data.stopping;
+  $('resume').disabled=r.version!==3||r.continuation?.status==='pending';
+  $('resume').textContent=r.status==='complete'?'Follow up':'Resume';
+  $('delivery').textContent=data.active?(data.stopping?'Stopping after the current call. Progress is saved.':'Queued messages reach the next model request, not the call in progress.'):
+    r.status==='waiting'?'Reply to continue. Your answer is saved before execution resumes.':
+    r.status==='complete'?'Send your message, then choose Follow up to continue.':
+    'Messages are saved. Choose Resume when you are ready to continue.';
   const usage=(data.calls||[]).filter(Boolean);
-  $('metrics').textContent=`${r.stage} · Calls ${r.model_calls}/${r.settings?.max_model_calls} · Pages ${r.research_page_attempts}/${r.research_page_budget} · Reported tokens ${usage.reduce((n,u)=>n+(u.input_tokens||0)+(u.output_tokens||0),0).toLocaleString()}`;
+  const pages=r.stage==='research'?` · Pages ${r.research_page_attempts}/${r.research_page_budget}`:'';
+  $('metrics').textContent=`${r.stage} · Calls ${r.model_calls}/${r.settings?.max_model_calls}${pages} · ${usage.reduce((n,u)=>n+(u.input_tokens||0)+(u.output_tokens||0),0).toLocaleString()} reported tokens`;
   for(const m of data.messages||[]){
     let node=$('message-'+m.id);
     if(!node){
       node=el('div');
       node.id='message-'+m.id;
       node.className='message operator';
-      node.append(el('small'),el('p',m.text),el('time',m.time));
+      node.append(el('small'),el('p',m.text),el('time',displayTime(m.time)));
       place(node,m.time)
     }
-    node.firstChild.textContent=m.request===null?'You · pending':'You · included in request '+m.request
+    node.firstChild.textContent=m.request===null?'You · queued':'You · included in request '+m.request;
+    $('chat-empty').hidden=true
   }
-  const signature=JSON.stringify([data.artifacts,data.sources]);
-  if($('documents').dataset.signature!==signature){
-    $('documents').dataset.signature=signature;
-    $('documents').replaceChildren(el('h3','Artifacts'));
-    for(const name of data.artifacts||[]){
-      if(name.startsWith('sources/'))continue;
-      const b=el('button',name);
-      b.onclick=()=>openDocument(name);
-      $('documents').append(b)
-    }
-    $('documents').append(el('h3','Sources'));
-    for(const source of data.sources||[]){
-      const b=el('button',`${source.id} · ${source.title||"Source"} — ${source.url}`);
-      b.onclick=()=>openSource(source.id);
-      $('documents').append(b)
-    }
-  }
+  renderDocuments();
   if(openedDocument && data.revisions?.[openedDocument]!==openedRevision){
     openedRevision=data.revisions?.[openedDocument];
     openDocument(openedDocument,true).catch(showError)
@@ -122,6 +231,8 @@ function render(){
     if(c?.status==='pending'){
       const calls=el('input'),pages=el('input');
       calls.type=pages.type='number';
+      calls.setAttribute('aria-label','Additional model calls');
+      pages.setAttribute('aria-label','Additional page attempts');
       calls.value=c.additional_calls;
       pages.value=c.additional_pages;
       $('continuation').append(el('p',c.reason),el('p',c.next_steps),el('span','Calls '),calls,el('span',' Pages '),pages);
@@ -140,25 +251,50 @@ function openSource(id){
   const source=(data.sources||[]).find(s=>s.id===id);
   if(!source)return;
   const name=source.reference;
-  if(name)openDocument(name)
+  if(name)openDocument(name).catch(showError)
 }
 async function openDocument(name,refresh=false){
   const scroll=$('document').scrollTop;
   const g=generation,d=++documentGeneration;
-  const result=await fetchJSON('/api/document?run='+encodeURIComponent(run)+'&name='+encodeURIComponent(name));
+  if(!refresh){
+    tab='knowledge';openedDocument=name;openedRevision=data.revisions?.[name];
+    render();$('document').textContent='Loading document…';
+  }
+  let result;
+  try{result=await fetchJSON('/api/document?run='+encodeURIComponent(run)+'&name='+encodeURIComponent(name))}
+  catch(error){if(g===generation&&d===documentGeneration)$('document').textContent='Could not open this document. Select it to try again.';throw error}
   if(g!==generation||d!==documentGeneration)return;
   openedDocument=name;
   openedRevision=data.revisions?.[name];
-  if(!refresh)tab='knowledge';
-  render();
-  $('document').replaceChildren(el('h2',name));
+  const source=(data.sources||[]).find(s=>s.reference===name);
+  $('document').replaceChildren(el('h2',source?.title||artifactTitle(name)));
+  const meta=el('p',source?source.id+' · '+domain(source.url):name);meta.className='document-meta';
+  if(source && /^https?:\/\//i.test(source.url)){const a=el('a',source.url);a.href=source.url;a.target='_blank';a.rel='noopener noreferrer';meta.append(a)}
+  $('document').append(meta);
+  const original=name.startsWith('versions/')?versionOriginal(name):name;
+  if(original!==name&&(data.artifacts||[]).includes(original)){
+    const current=el('button','← Current '+artifactTitle(original).toLowerCase());
+    current.onclick=()=>openDocument(original).catch(showError);meta.append(current);
+  }
+  const versions=(data.artifacts||[]).filter(n=>n.startsWith('versions/'+name.replaceAll('/','_')+'/'));
+  if(versions.length){
+    const history=el('details');history.className='history-list';history.append(el('summary',versions.length+' prior version'+(versions.length===1?'':'s')));
+    for(const [index,version] of versions.entries()){
+      const b=el('button','Saved version '+(index+1)+' · '+version.split('/').at(-1).slice(0,12));
+      b.title=version;b.onclick=()=>openDocument(version).catch(showError);history.append(b);
+    }
+    $('document').append(history);
+  }
   if(result.html){
     const body=el('div');
+    body.className='markdown';
     body.innerHTML=result.html;
+    const first=body.firstElementChild;
+    if(first?.tagName==='H1'&&first.textContent.trim().toLowerCase()===artifactTitle(name).toLowerCase())first.remove();
     citations(body);
     $('document').append(body)
   }
-  else if (name === 'questions.json') {
+  else if (original === 'questions.json') {
     const index = JSON.parse(result.content);
     for (const question of index.questions || []) {
       const card = el('section');
@@ -169,14 +305,13 @@ async function openDocument(name,refresh=false){
       $('document').append(card);
     }
   } else $('document').append(el('pre', result.content));
-  if(refresh)$('document').scrollTop=scroll
+  $('document').scrollTop=refresh?scroll:0;
+  renderDocuments()
 }
 function showError(error){
   $('error').textContent=error.message
 }
-async function post(action,body={
-}
-,selected=run){
+async function post(action,body={},selected=run){
   const response=await fetch('/api/'+action+'?run='+encodeURIComponent(selected),{
     method:'POST',headers:{
       'Content-Type':'application/json'
@@ -191,6 +326,8 @@ $('composer').onsubmit=async event=>{
   event.preventDefault();
   if(!run||submitting)return;
   submitting=true;
+  $('send').disabled=true;
+  $('send').textContent='Sending…';
   const selected=run,text=$('message').value,key='research-submit:'+selected;
   let message=JSON.parse(localStorage.getItem(key)||'null');
   if(!message||message.text!==text)message={
@@ -201,19 +338,22 @@ $('composer').onsubmit=async event=>{
   try{
     await post('message',message,selected);
     localStorage.removeItem(key);
-    localStorage.removeItem('research-draft:'+selected);
+    if(localStorage.getItem('research-draft:'+selected)===text)localStorage.removeItem('research-draft:'+selected);
     if(run===selected&&$('message').value===text)$('message').value=''
   }
   catch(e){
     showError(e)
   }
   finally{
-    submitting=false
+    submitting=false;
+    $('send').disabled=!run;
+    $('send').textContent='Send ↑';
   }
 };
 $('resume').onclick=()=>post('resume').catch(showError);
 $('stop').onclick=()=>post('stop').catch(showError);
-$('new').onclick=()=>$('start').showModal();
+$('new').onclick=()=>startResearch(data.run?.inputs?.company||'',data.run?.inputs?.company_url||'');
+$('document-filter').oninput=renderDocuments;
 $('cancel').onclick=()=>$('start').close();
 $('start-form').onsubmit=async event=>{
   event.preventDefault();
@@ -226,11 +366,7 @@ $('start-form').onsubmit=async event=>{
         full_workflow:!f.has('orientation_only'),model_calls:n('model_calls'),page_budget:n('page_budget'),max_input_bytes:n('max_input_bytes'),index_result_limit:n('index_result_limit')
       }
     });
-    const option=el('option',result.run_id);
-    option.value=result.run_id;
-    $('runs').append(option);
-    $('runs').value=result.run_id;
-    $('runs').onchange();
+    selectRun(result.run_id);
     $('start').close()
   }
   catch(e){
@@ -252,7 +388,7 @@ async function poll(){
   if(current!==generation)return;
   const e=await fetchJSON(`/api/events?run=${encodeURIComponent(selected)}&offset=${offset}`);
   if(current!==generation)return;
-  const pane=$('activity'),follow=pane.scrollHeight-pane.scrollTop-pane.clientHeight<45;
+  const pane=$('activity'),follow=tab==='chat'&&pane.scrollHeight-pane.scrollTop-pane.clientHeight<45;
   const signature=JSON.stringify(s);
   data=s;
   if(signature!==last){
@@ -261,22 +397,30 @@ async function poll(){
   }
   for(const event of e.events)activityEntry(event);
   offset=e.offset;
-  if(follow)pane.scrollTop=pane.scrollHeight;
+  if(restorePosition&&tab==='chat'){
+    pane.scrollTop=restorePosition.follow?pane.scrollHeight:restorePosition.top;
+    restorePosition=null;
+  }else if(follow)pane.scrollTop=pane.scrollHeight;
 }
-$('runs').onchange=()=>{
-  generation++;
-  run=$('runs').value;
-  offset=0;
-  last='';
-  data={
+function selectRun(id){
+  if(run&&tab==='chat'){
+    const pane=$('activity');
+    localStorage.setItem('research-position:'+run,JSON.stringify({top:pane.scrollTop,follow:pane.scrollHeight-pane.scrollTop-pane.clientHeight<45}));
   }
-  ;
+  generation++;
+  run=id;
+  offset=0;last='';data={};
+  restorePosition=JSON.parse(localStorage.getItem('research-position:'+run)||'null');
   expanded.clear();
+  for(const key of JSON.parse(localStorage.getItem('research-expanded:'+run)||'[]'))expanded.add(key);
   $('events').replaceChildren();
-  resetConversation();
-  render();
+  resetConversation();renderNavigation();render();
+}
+$('activity').onscroll=()=>{
+  if(!run||restorePosition||tab!=='chat')return;
+  const pane=$('activity');
+  localStorage.setItem('research-position:'+run,JSON.stringify({top:pane.scrollTop,follow:pane.scrollHeight-pane.scrollTop-pane.clientHeight<45}));
 };
-$('filter').onchange=render;
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
   tab=b.dataset.tab;
   render()
@@ -284,15 +428,11 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
 );
 async function refreshRuns(){
   const d=await fetchJSON('/api/runs');
-  for(const id of d.runs)if(![...$('runs').options].some(o=>o.value===id)){
-    const o=el('option',id);
-    o.value=id;
-    $('runs').append(o);
-  }
+  navigation=d.metadata||d.runs.map(id=>({id,company:'Saved research',product:'Research run'}));
+  renderNavigation();
   if(!run&&d.runs.length){
-    $('runs').value=d.selected||(d.runs.includes(localStorage.getItem('research-selected'))?localStorage.getItem('research-selected'):d.runs.at(-1));
-    $('runs').onchange()
-  }
+    selectRun(d.selected||(d.runs.includes(localStorage.getItem('research-selected'))?localStorage.getItem('research-selected'):d.runs.at(-1)));
+  }else if(!run)render();
 }
 async function tick(){
   try{

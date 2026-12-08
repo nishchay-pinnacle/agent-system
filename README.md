@@ -110,6 +110,10 @@ same provider credentials as the CLI before using **New research** or **Resume /
 follow up**. These actions can make paid API calls. Select an existing run in the
 sidebar; starting a run uses the existing company/product inputs and budgets.
 
+The sidebar groups independent runs under their saved company names, with product
+scope, dates, and status. “Research this company” prefills the existing company;
+it creates a separate run. Technical IDs remain in the header and run tooltips.
+
 **Chat** combines durable operator messages, assistant replies, and expandable
 model/tool activity. Sending saves a message before acknowledgement. Active research
 includes messages in order at the next model-call boundary; a request already in
@@ -129,11 +133,16 @@ Stop also exits continuation waiting. The server never launches work automatical
 after application restart: interrupted work is shown as paused and requires Resume.
 Only one execution holds a run's existing filesystem lock.
 
+Execution controls sit beside the Chat composer; Knowledge keeps the full reading
+area. Drafts, expanded activity, and reading position are retained per run. A send
+acknowledgement clears only the draft that was sent, preserving newer typing.
+
 Continuation requests appear in Chat with editable additional call/page allowances.
 Approval does not change byte limits. If execution is inactive, approve then Resume.
 CLI resume overrides remain available for total ceilings and the input byte limit.
 
-**Knowledge** lists artifacts, earlier content versions, and sources. Click a
+**Knowledge** has a locally filtered artifact/source browser and a dedicated reading
+pane. Prior artifact versions are available from the current document. Click a
 citation to open its source. Full document bodies are fetched only when opened;
 source hashes are checked. Open documents update when changed, preserving scroll.
 Question/interview information is available in the saved question index. Additional
@@ -221,6 +230,7 @@ uv run pytest
 # Standalone scheduler regression (Node.js; no packages):
 node tests/dashboard_polling.cjs
 node tests/workspace_messages.cjs
+node tests/dashboard_navigation.cjs
 ```
 
 Tests use fake providers and temporary files with real SQLite persistence. They

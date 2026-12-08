@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
@@ -11,7 +12,7 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from pydantic import JsonValue
 
-from research_agent.conversation import Message, messages, submit
+from research_agent.conversation import Message, messages
 from research_agent.models import ContinuationDecision, Run
 from research_agent.storage import local_path, read_json, run_directory, save_json
 from research_agent.workspace import StartRequest, Workspace
@@ -120,8 +121,57 @@ def events(directory: Path, offset: int) -> dict[str, JsonValue]:
             if not line.endswith(b"\n"):
                 handle.seek(-len(line), 1)
                 break
-            result.append(json.loads(line))
+            record = json.loads(line)
+            if record.get("kind") == "Assistant":
+                record["html"] = render_profile(str(record.get("name", "")))
+            result.append(record)
         return {"events": result, "offset": handle.tell()}
+
+
+def run_metadata(root: Path) -> list[dict[str, JsonValue]]:
+    result: list[dict[str, JsonValue]] = []
+    if not root.exists():
+        return result
+    for path in sorted(root.iterdir()):
+        if not path.is_dir() or path.is_symlink() or not (path / "run.json").is_file():
+            continue
+        try:
+            saved = read_json(path, "run.json")
+            inputs = saved.get("inputs")
+            inputs = inputs if isinstance(inputs, dict) else {}
+            stamp = path.stat()
+            created = getattr(stamp, "st_birthtime", stamp.st_mtime)
+            event_path = local_path(path, "events.jsonl")
+            if event_path.is_file():
+                # The first event survives file copies and later run.json rewrites.
+                with event_path.open() as handle:
+                    first = handle.readline()
+                try:
+                    created = datetime.fromisoformat(
+                        json.loads(first)["time"]
+                    ).timestamp()
+                except (ValueError, KeyError, TypeError):
+                    pass
+            result.append(
+                {
+                    "id": path.name,
+                    "company": inputs.get("company") or "Older research",
+                    "product": inputs.get("product") or "Research run",
+                    "company_url": inputs.get("company_url"),
+                    "status": saved.get("status") or "Unknown",
+                    "created": created,
+                }
+            )
+        except (ValueError, OSError):
+            result.append(
+                {
+                    "id": path.name,
+                    "company": "Unavailable metadata",
+                    "product": "Saved run",
+                    "status": "unavailable",
+                }
+            )
+    return result
 
 
 def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
@@ -175,11 +225,7 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                     raise ValueError("Unknown run")
                 if action != "/api/continuation":
                     if action == "/api/message":
-                        submit(directory, Message.model_validate_json(raw))
-                        if read_json(directory, "run.json").get(
-                            "waiting"
-                        ) and not workspace.active(run_id):
-                            workspace.resume(run_id)
+                        workspace.receive(run_id, Message.model_validate_json(raw))
                     elif action == "/api/resume":
                         workspace.resume(run_id)
                     else:
@@ -244,6 +290,7 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                     if parsed.path == "/api/runs":
                         data = {
                             "selected": selected,
+                            "metadata": run_metadata(root),
                             "runs": sorted(
                                 p.name
                                 for p in root.iterdir()
@@ -278,6 +325,7 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                                 "content": text,
                                 "html": render_profile(text)
                                 if name.endswith(".md")
+                                or name.startswith("versions/profile.md/")
                                 else None,
                             }
                         else:

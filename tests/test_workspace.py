@@ -217,8 +217,9 @@ def test_worker_exclusion_stop_and_restart_do_not_start_paid_work(
             manager.resume(run.run_id)
         manager.stop(run.run_id)
     finally:
+        worker = manager.workers[run.run_id]
         release.set()
-        manager.workers[run.run_id].join(5)
+        worker.join(5)
     assert not manager.active(run.run_id)
     assert read_json(directory, "run.json")["status"] == "stopped"
     fresh = workspace.Workspace(tmp_path)
@@ -237,6 +238,13 @@ def test_http_messages_documents_and_local_access_without_binding(
 
     directory, run, model, pages = setup_run(tmp_path)
     execute(directory, run, model, pages)
+    old_profile = (directory / "profile.md").read_text()
+    write_text(directory, "profile.md", "# Updated profile [S1]")
+    prior_profile = next(
+        name
+        for name in artifact_names(directory)
+        if name.startswith("versions/profile.md/")
+    )
     handler_type = handler(tmp_path, run.run_id)
 
     class Connection:
@@ -280,9 +288,122 @@ def test_http_messages_documents_and_local_access_without_binding(
         snapshot = json.loads(result)
         assert snapshot["messages"][0]["request"] is None
         assert "content" not in snapshot["sources"][0]
+        previous = json.loads(
+            request("/api/document?name=" + prior_profile).split(b"\r\n\r\n", 1)[1]
+        )
+        assert previous["content"] == old_profile
+        assert "<h1>" in previous["html"] and "[S1]" in previous["html"]
         assert b"200 OK" in request("/dashboard.js")
         assert b"200 OK" in request("/dashboard.css")
         source = snapshot["sources"][0]["reference"]
         assert b"200 OK" in request("/api/document?name=" + source)
         (directory / source).write_text("Corrupt")
         assert b"HTTP/1.0 400 " in request("/api/document?name=" + source)
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+@pytest.mark.parametrize("boundary", ["return", "retirement"])
+def test_reply_at_waiting_exit_reaches_next_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handoff: bool, boundary: str
+) -> None:
+    """Exercise real checkpoints on both sides of the worker's final inbox check."""
+    import threading
+
+    from research_agent import workspace
+    from research_agent.models import WorkflowIntent
+
+    directory, run, _, pages = setup_run(tmp_path)
+    if handoff:
+        run.workflow_intent = WorkflowIntent(
+            full_workflow=True, model_calls=30, page_budget=20, index_result_limit=20
+        )
+    save_run(directory, run)
+    waiting, release, delivered, finished = (threading.Event() for _ in range(4))
+    baseline_calls = 5 if handoff else 0
+
+    class Talking(FakeModel):
+        def generate(self, request):
+            if len(self.requests) < baseline_calls:
+                return super().generate(request)
+            self.requests.append(request)
+            if len(self.requests) == baseline_calls + 2:
+                assert str(request).count("Europe please") == 1
+                delivered.set()
+            assert len(self.requests) <= baseline_calls + 2
+            return {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "function_call",
+                        "name": "wait_for_operator",
+                        "arguments": '{"question":"Which region?"}',
+                        "call_id": f"wait-{len(self.requests)}",
+                    }
+                ],
+            }
+
+    model = Talking(run.inputs)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fake")
+    monkeypatch.setattr(workspace, "OpenAIModel", lambda *args: model)
+    monkeypatch.setattr(workspace, "FirecrawlPages", lambda *args: pages)
+    original_run, original_event = workspace.run_agent, workspace.Activity.event
+
+    def pause_once():
+        if not waiting.is_set():
+            waiting.set()
+            assert release.wait(5)
+
+    def wrapped_run(*args, **kwargs):
+        original_run(*args, **kwargs)
+        if boundary == "return" and args[1].status == "waiting":
+            pause_once()
+
+    def wrapped_event(self, kind, name, details=None):
+        original_event(self, kind, name, details)
+        if kind == "Execution" and name == "waiting":
+            if boundary == "retirement":
+                pause_once()
+            if delivered.is_set():
+                finished.set()
+
+    monkeypatch.setattr(workspace, "run_agent", wrapped_run)
+    monkeypatch.setattr(workspace.Activity, "event", wrapped_event)
+    manager = workspace.Workspace(tmp_path)
+    manager.resume(run.run_id)
+    assert waiting.wait(5)
+    assert manager.active(run.run_id)
+    first_worker = manager.workers[run.run_id]
+    try:
+        manager.receive(run.run_id, Message(id="reply", text="Europe please"))
+        manager.receive(run.run_id, Message(id="reply", text="Europe please"))
+    finally:
+        release.set()
+    assert delivered.wait(5), "Reply stranded during worker exit"
+    assert finished.wait(5)
+    first_worker.join(5)
+    with manager.lock:
+        successor = manager.workers.get(run.run_id)
+    if successor:
+        successor.join(5)
+    assert not manager.active(run.run_id)
+    assert len(messages(directory)) == 1
+    assert messages(directory)[0]["request"] == baseline_calls + 2
+    assert len(model.requests) == baseline_calls + 2
+    assert read_json(directory, "run.json")["stage"] == (
+        "research" if handoff else "orientation"
+    )
+
+
+@pytest.mark.parametrize("status", ["stopped", "complete", "incomplete"])
+def test_message_preserves_manual_resume(tmp_path: Path, status: str) -> None:
+    from research_agent.workspace import Workspace
+
+    directory, run, _, _ = setup_run(tmp_path)
+    run.status = status
+    save_run(directory, run)
+    manager = Workspace(tmp_path)
+    manager.receive(run.run_id, Message(id="later", text="Follow up later"))
+    assert messages(directory)[0]["request"] is None
+    assert not manager.workers
+    assert read_json(directory, "run.json")["status"] == status

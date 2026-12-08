@@ -178,3 +178,56 @@ def test_continuation_endpoint_checks_origin_request_and_allowances(
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_campaign_metadata_keeps_individual_and_legacy_runs(tmp_path: Path) -> None:
+    from research_agent.dashboard import run_metadata
+
+    for name, product in (
+        ("orientation_one", "Product A"),
+        ("orientation_two", "Product B"),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        save_json(
+            directory,
+            "run.json",
+            {
+                "version": 3,
+                "status": "complete",
+                "inputs": {"company": "Same company", "product": product},
+            },
+        )
+        (directory / "events.jsonl").write_text('{"time":"2026-01-02T03:04:05Z"}\n')
+    legacy = tmp_path / "orientation_old"
+    legacy.mkdir()
+    save_json(legacy, "run.json", {"version": 1})
+    broken = tmp_path / "orientation_broken"
+    broken.mkdir()
+    (broken / "run.json").write_text("incomplete")
+    metadata = run_metadata(tmp_path)
+    assert len(metadata) == 4
+    current = [row for row in metadata if row["company"] == "Same company"]
+    assert {row["id"] for row in current} == {"orientation_one", "orientation_two"}
+    assert {row["product"] for row in current} == {"Product A", "Product B"}
+    assert current[0]["created"] == current[1]["created"] == 1767323045.0
+    assert any(row["id"] == legacy.name for row in metadata)
+    assert any(row["id"] == broken.name for row in metadata)
+
+
+def test_assistant_markdown_is_sanitized_without_changing_saved_events(
+    tmp_path: Path,
+) -> None:
+    from bs4 import BeautifulSoup
+
+    Activity(tmp_path).event(
+        "Assistant",
+        "**Evidence** [S1] <script>alert(1)</script>\n\n[Bad](javascript:alert(1)) ![Tracking](https://example.com/tracker)",
+    )
+    saved = (tmp_path / "events.jsonl").read_bytes()
+    record = events(tmp_path, 0)["events"][0]
+    soup = BeautifulSoup(record["html"], "html.parser")
+    assert soup.find("strong").text == "Evidence"
+    assert "[S1]" in soup.get_text()
+    assert not soup.find("script") and not soup.find("img") and not soup.find("a")
+    assert (tmp_path / "events.jsonl").read_bytes() == saved
