@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from test_orientation import FakeModel, FakePages
+from test_runtime import FakeModel, FakePages
 
 from research_agent import main
 from research_agent.models import Inputs
@@ -29,7 +29,6 @@ def test_start_and_resume_cli_with_fake_providers(
         main.main(
             [
                 "start",
-                "--orientation-only",
                 "--company",
                 inputs.company,
                 "--product",
@@ -44,8 +43,8 @@ def test_start_and_resume_cli_with_fake_providers(
     )
     directory = next((tmp_path / "data/runs").iterdir())
     output = capsys.readouterr().out
-    assert "Orientation complete" in output
-    assert "Skill · orientation" in output
+    assert "Product research complete" in output
+    assert "Skill · product_research" in output
     assert "Model call · 1 · explicit-test-model" in output
     assert "Tool · read_page" in output
     assert "url: https://example.com/product" in output
@@ -154,7 +153,7 @@ def test_tool_presentation_is_readable_and_http_logs_are_quiet(
 def test_summary_keeps_failed_requests_and_usage_across_resume(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_orientation import execute, setup_run
+    from test_runtime import execute, setup_run
 
     from research_agent.events import Activity
     from research_agent.models import Run
@@ -173,14 +172,14 @@ def test_summary_keeps_failed_requests_and_usage_across_resume(
     Activity(directory, present=terminal_event).summary(directory, "Incomplete")
     output = capsys.readouterr().out
     assert "Run summary · Incomplete" in output
-    assert "Total tokens (reported): 600" in output
-    assert "Input / output tokens: 500 / 100" in output
-    assert "Total API requests: 8" in output
+    assert "Total tokens (reported): 480" in output
+    assert "Input / output tokens: 400 / 80" in output
+    assert "Total API requests: 7" in output
     reopened = Run.model_validate(read_json(directory, "run.json"))
     execute(directory, reopened, FakeModel(run.inputs), FakePages())
     Activity(directory, present=terminal_event).summary(directory, "Complete")
     output = capsys.readouterr().out
-    assert "Total tokens (reported): 600" in output
+    assert "Total tokens (reported): 480" in output
     assert "Firecrawl requests: 2 scrape · 2 map" in output
     assert "Total API requests: 9" in output
 
@@ -188,7 +187,7 @@ def test_summary_keeps_failed_requests_and_usage_across_resume(
 def test_summary_marks_old_firecrawl_counts_as_unavailable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from test_orientation import setup_run
+    from test_runtime import setup_run
 
     from research_agent.events import Activity
     from research_agent.storage import save_run
@@ -209,9 +208,19 @@ def test_byte_limit_settings_and_cli_defaults(monkeypatch: pytest.MonkeyPatch) -
     assert main.environment_settings().max_input_bytes == 1234567
     assert Settings(model="gpt-6.1-sol").max_input_bytes == 1_000_000
     args = parser().parse_args(
-        ["research", "--run-id", "test", "--model-calls", "30", "--page-budget", "20"]
+        [
+            "start",
+            "--company",
+            "Example",
+            "--product",
+            "Widget",
+            "--company-url",
+            "https://example.com",
+            "--product-url",
+            "https://example.com/p",
+        ]
     )
-    assert args.max_input_bytes == 1_000_000
+    assert args.max_input_bytes is None  # Environment/default resolved at creation.
     assert (
         parser()
         .parse_args(["resume", "--run-id", "test", "--max-input-bytes", "2000000"])
@@ -239,5 +248,5 @@ def test_old_token_settings_are_not_reinterpreted_as_bytes(
     )
     before = (directory / "run.json").read_bytes()
     assert main.main(["resume", "--run-id", "old_tokens"]) == 1
-    assert "Legacy runs" in capsys.readouterr().out
+    assert "Historical runs are view-only" in capsys.readouterr().out
     assert (directory / "run.json").read_bytes() == before

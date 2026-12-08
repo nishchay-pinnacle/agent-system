@@ -2,23 +2,30 @@
 
 ## Project boundaries
 
-This project is one local company research agent with orientation and explicit HTML
-research stages, runtime-loaded skills, LangGraph SQLite checkpoints and run-local
-files. Keep orientation-only start/resume available. Both stages retain every exchange across handoff and resume without compaction or
-truncation. Keep the localhost dashboard lightweight, including its existing
-continuation decisions and Chat/Knowledge workspace. `workspace.py` owns local
-worker threads; `conversation.py` owns durable message delivery. Stop only at safe
-boundaries and never restart paid work automatically after process restart.
-Do not add subagents,
-external search, PDF/media processing,
-approval flows, queues, services or a memory framework without a new request.
+This project is one local product-research agent with a single continuous workflow,
+runtime-loaded instructions, LangGraph SQLite checkpoints, and run-local files.
+New runs use version 4 and stage product_research. Versions 1–3 are view-only;
+never migrate their checkpoints, sources, or conversations implicitly.
 
-Continue a completed orientation explicitly:
-`uv run python -m research_agent.main research --run-id orientation_YOUR_RUN_ID --model-calls 30 --page-budget 20 --max-input-bytes 1000000`.
-Resume either stage with `uv run python -m research_agent.main resume --run-id orientation_YOUR_RUN_ID`.
-Research allowances are additional at transition; resume overrides are total ceilings.
+The goal is evidence-grounded product understanding for an informed client interview
+and later search-market research. The agent chooses order, depth, and profile
+structure. Keep profile.md primary; optional Markdown under artifacts/ is agent-directed.
+No mandatory orientation, question index, question tracking, closure gate, site index,
+or separate subject-matter deliverable. Completion references a saved profile revision,
+a sufficient-understanding explanation, and consequential unresolved gaps.
 
-Runtime boundaries: `agent.py` owns execution, `lifecycle.py` owns transitions and
+Keep the single-agent loop and exactly one tool call per response. Retain full history
+without compaction or truncation. Public HTML URLs may be read without prior index/link
+membership; preserve public-address/redirect checks and source integrity. No general
+web search, PDF/media processing, subagents, queues, services, or memory framework.
+
+The local Chat/Knowledge workspace remains lightweight. workspace.py owns worker
+threads; conversation.py owns durable message delivery. Preserve the worker-retirement
+race fix, safe-boundary Stop, and manual resume of stopped/completed runs. Application
+restart must never launch paid work. One unified call ceiling and page-fetch ceiling
+apply to each run; continuation adds approved allowances and CLI overrides set totals.
+
+Runtime boundaries: `agent.py` owns execution, `lifecycle.py` freezes instructions and owns
 continuation, `requests.py` assembles model input, and `providers.py` wraps SDKs.
 `tools.py` dispatches to `sources.py` and `artifacts.py`; `models.py` holds schemas,
 `storage.py` handles files, and `events.py` records activity separately from

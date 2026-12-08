@@ -5,13 +5,13 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from research_agent.agent import run_agent
-from research_agent.conversation import Message, check_stop, pending, submit
+from research_agent.conversation import Message, pending, submit
 from research_agent.events import Activity
-from research_agent.lifecycle import begin_research, initialize_prompts
-from research_agent.models import Inputs, Run, Settings, WorkflowIntent
+from research_agent.lifecycle import initialize_prompts
+from research_agent.models import Inputs, Run, Settings
 from research_agent.providers import FirecrawlPages, OpenAIModel
 from research_agent.storage import (
     local_path,
@@ -27,7 +27,7 @@ class StartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     inputs: Inputs
     settings: Settings
-    workflow: WorkflowIntent
+    page_budget: int = Field(default=20, ge=1, le=10000)
 
 
 class Workspace:
@@ -46,7 +46,7 @@ class Workspace:
             run_id="orientation_" + uuid4().hex[:16],
             inputs=request.inputs,
             settings=request.settings,
-            workflow_intent=request.workflow,
+            research_page_budget=request.page_budget,
         )
         directory = run_directory(self.root, run.run_id)
         directory.mkdir(parents=True)
@@ -58,7 +58,7 @@ class Workspace:
     def resume(self, run_id: str) -> None:
         directory = run_directory(self.root, run_id)
         saved = read_json(directory, "run.json")
-        if saved.get("version") != 3:
+        if saved.get("version") != 4 or saved.get("stage") != "product_research":
             raise ValueError("Legacy run is viewable but cannot execute")
         with self.lock:
             previous = self.workers.get(run_id)
@@ -75,6 +75,10 @@ class Workspace:
 
     def receive(self, run_id: str, message: Message) -> None:
         directory = run_directory(self.root, run_id)
+        if read_json(directory, "run.json").get("version") != 4:
+            raise ValueError(
+                "Historical run is view-only; start a new product-research run"
+            )
         # Receipt and worker retirement share a lock: either the exiting worker
         # observes the message, or receipt launches its successor after retirement.
         with self.lock:
@@ -90,6 +94,8 @@ class Workspace:
 
     def stop(self, run_id: str) -> None:
         directory = run_directory(self.root, run_id)
+        if read_json(directory, "run.json").get("version") != 4:
+            raise ValueError("Historical run is view-only")
         path = local_path(directory, "conversation/stop")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
@@ -119,24 +125,6 @@ class Workspace:
                 activity.event("Execution", "Started")
                 while True:
                     run_agent(directory, run, model, tools, activity)
-                    intent = run.workflow_intent
-                    if (
-                        run.stage == "orientation"
-                        and run.status == "complete"
-                        and intent
-                        and intent.full_workflow
-                    ):
-                        check_stop(directory)
-                        begin_research(
-                            directory,
-                            run,
-                            tools,
-                            model_calls=intent.model_calls,
-                            page_budget=intent.page_budget,
-                            max_input_bytes=intent.max_input_bytes,
-                            index_result_limit=intent.index_result_limit,
-                        )
-                        continue
                     if run.status == "waiting" and pending(directory):
                         continue
                     break

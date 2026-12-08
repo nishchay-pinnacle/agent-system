@@ -1,78 +1,154 @@
-"""CLI workflow intent and handoff recovery with fake providers and real checkpoints."""
+"""One workflow, optional discovery, and explicit legacy execution boundaries."""
 
 from pathlib import Path
 
 import pytest
-from pydantic import JsonValue
-from test_orientation import FakeModel, FakePages
 from test_research import ResearchModel
+from test_runtime import FakeModel, FakePages, setup_run
 
-from research_agent import agent, lifecycle, main
-from research_agent.models import Inputs, Run
-from research_agent.storage import RESEARCH_START, read_json
+from research_agent import main
+from research_agent.agent import run_agent
+from research_agent.conversation import Message
+from research_agent.models import Run
+from research_agent.storage import read_json, save_json
+from research_agent.tools import ResearchTools
+from research_agent.workspace import StartRequest, Workspace
 
-INPUTS = Inputs(
-    company="Example",
-    product="Widget",
-    company_url="https://example.com/",
-    product_url="https://example.com/product",
-)
 START = [
     "start",
     "--company",
-    INPUTS.company,
+    "Example",
     "--product",
-    INPUTS.product,
+    "Widget",
     "--company-url",
-    INPUTS.company_url,
+    "https://example.com/",
     "--product-url",
-    INPUTS.product_url,
+    "https://example.com/product",
 ]
 
 
-class WorkflowModel:
-    def __init__(self, *, two_reads: bool = False) -> None:
-        self.orientation = FakeModel(INPUTS)
-        steps = [("read_page", {"url": "https://example.com/docs"})]
-        if two_reads:
-            steps.append(("read_page", {"url": "https://help.example.com/"}))
-        steps.append(
-            ("finish_research", {"reason": "Remaining questions need an interview"})
-        )
-        self.research = ResearchModel(steps)
+@pytest.mark.parametrize("first", ["map", "external", "profile"])
+def test_flexible_order_and_finish_without_question_or_index_gates(
+    tmp_path: Path, first: str
+) -> None:
+    directory, run, _, pages = setup_run(tmp_path)
+    steps = {
+        "map": [("build_site_index", {"site_url": run.inputs.site_url})],
+        "external": [("read_page", {"url": "https://independent.example/article"})],
+        "profile": [
+            (
+                "write_document",
+                {
+                    "path": "profile.md",
+                    "content": "Provisional scope; not yet verified.",
+                },
+            )
+        ],
+    }[first]
+    steps += [
+        ("read_page", {"url": run.inputs.product_url}),
+        (
+            "write_document",
+            {
+                "path": "profile.md",
+                "content": "# Product\nVendor claim: exports require Pro. [S1]",
+            },
+        ),
+        (
+            "finish_research",
+            {
+                "reason": "Enough to explain the use case and guide the interview.",
+                "unresolved_gaps": ["Buying authority remains uncertain."],
+            },
+        ),
+    ]
+    model = ResearchModel(steps)
+    run_agent(
+        directory,
+        run,
+        model,
+        ResearchTools(directory, run.inputs, run.settings, pages, run),
+    )
+    assert (
+        run.status == "complete"
+        and run.stage == "product_research"
+        and run.version == 4
+    )
+    assert not (directory / "questions.json").exists()
+    assert (directory / "site_index.json").exists() == (first == "map")
+    completion = read_json(directory, "research/completion.json")
+    assert completion["unresolved_gaps"] == ["Buying authority remains uncertain."]
+    assert model.requests[0]["tool_choice"] == "required"
+    assert len(model.requests[0]["tools"]) == 9
 
-    def generate(self, request: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        if "name: research" in str(request["instructions"]):
-            return self.research.generate(request)
-        return self.orientation.generate(request)
 
+@pytest.mark.parametrize("failure", ["blocked", "provider"])
+def test_inaccessible_starting_page_recovers_with_other_evidence(
+    tmp_path: Path, failure: str
+) -> None:
+    directory, run, _, pages = setup_run(tmp_path)
+    pages.fail_url = run.inputs.company_url
+    original = pages.scrape
+    if failure == "provider":
 
-@pytest.fixture
-def providers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[WorkflowModel, FakePages]:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("OPENAI_API_KEY", "fake")
-    monkeypatch.setenv("FIRECRAWL_API_KEY", "fake")
-    monkeypatch.setenv("OPENAI_MODEL", "explicit-test-model")
-    monkeypatch.setenv("RESEARCH_DATA_DIR", "data")
-    monkeypatch.setenv("RESEARCH_MAX_MODEL_CALLS", "5")
-    monkeypatch.setenv("RESEARCH_MAX_INPUT_BYTES", "96000")
-    model, pages = WorkflowModel(), FakePages()
-    monkeypatch.setattr(main, "OpenAIModel", lambda key, timeout: model)
-    monkeypatch.setattr(main, "FirecrawlPages", lambda key, settings: pages)
-    return model, pages
+        def scrape(url):
+            if url == run.inputs.company_url:
+                pages.scraped.append(url)
+                raise RuntimeError("Provider unavailable")
+            return original(url)
+
+        pages.scrape = scrape
+    model = ResearchModel(
+        [
+            ("read_page", {"url": run.inputs.company_url}),
+            ("read_page", {"url": "https://example.com/useful"}),
+            ("write_document", {"content": "# Product [S1]\nHomepage inaccessible."}),
+            (
+                "finish_research",
+                {
+                    "reason": "Useful product evidence supports an informed interview.",
+                    "unresolved_gaps": ["Homepage inaccessible."],
+                },
+            ),
+        ]
+    )
+    run_agent(
+        directory,
+        run,
+        model,
+        ResearchTools(directory, run.inputs, run.settings, pages, run),
+    )
+    assert run.status == "complete" and run.research_page_attempts == 2
+    assert "recoverable" in str(model.requests[1]["input"])
+    assert len(list((directory / "sources").glob("*.failed-*.json"))) == 1
+    assert read_json(directory, "source_index.json") == {
+        "S1": "https://example.com/useful"
+    }
 
 
 @pytest.mark.parametrize("custom", [False, True])
-def test_start_runs_both_stages_and_persists_research_allowances(
-    tmp_path: Path,
-    providers: tuple[WorkflowModel, FakePages],
-    custom: bool,
-    capsys: pytest.CaptureFixture[str],
+def test_cli_unified_allowances_and_fresh_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custom: bool
 ) -> None:
-    model, pages = providers
-    args = (
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_MODEL", "explicit-test-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fake")
+    monkeypatch.setenv("RESEARCH_MAX_MODEL_CALLS", "10")
+    monkeypatch.setenv("RESEARCH_MAX_INPUT_BYTES", "96000")
+    # Use the same deterministic scripted provider as the checkpoint regressions.
+    from research_agent.models import Inputs
+
+    inputs = Inputs(
+        company="Example",
+        product="Widget",
+        company_url="https://example.com/",
+        product_url="https://example.com/product",
+    )
+    model, pages = FakeModel(inputs), FakePages()
+    monkeypatch.setattr(main, "OpenAIModel", lambda *args: model)
+    monkeypatch.setattr(main, "FirecrawlPages", lambda *args: pages)
+    extra = (
         [
             "--model-calls",
             "8",
@@ -86,198 +162,89 @@ def test_start_runs_both_stages_and_persists_research_allowances(
         if custom
         else []
     )
-    assert main.main([*START, *args]) == 0
+    assert main.main([*START, *extra]) == 0
     directory = next((tmp_path / "data/runs").iterdir())
     run = Run.model_validate(read_json(directory, "run.json"))
-    assert run.stage == "research" and run.status == "complete"
-    assert run.workflow_intent is not None and run.workflow_intent.full_workflow
-    assert run.workflow_intent.model_calls == (8 if custom else 30)
-    assert run.settings.max_model_calls == (13 if custom else 35)
-    assert run.settings.max_input_bytes == (180000 if custom else 1_000_000)
+    assert run.settings.max_model_calls == (8 if custom else 10)
+    assert run.settings.max_input_bytes == (180000 if custom else 96000)
     assert run.settings.index_result_limit == (7 if custom else 20)
     assert run.research_page_budget == (3 if custom else 20)
-    assert run.research_page_attempts == 1 and run.model_calls == 7
-    original = read_json(directory, RESEARCH_START)["original_run"]
-    assert original["settings"]["max_model_calls"] == 5
-    assert original["settings"]["max_input_bytes"] == 96000
-    assert len(model.orientation.requests) == 5 and len(model.research.requests) == 2
-    assert len(pages.scraped) == 3 and pages.mapped == [INPUTS.site_url]
-    output = capsys.readouterr().out
-    assert "Orientation complete — continuing to research" in output
-    assert "Complete · Orientation complete" not in output
-    assert "Complete · Research complete" in output
-    assert output.count("Run summary · Complete") == 1
-    assert "Model requests: 7" in output and "Total API requests: 11" in output
-    assert "Total tokens (reported): 240" in output
-    # A completed full workflow may be reopened without any additional calls.
+    assert run.research_page_attempts == 2 and run.model_calls == 5
+    assert not (directory / "research/start.json").exists()
+    frozen = (directory / "system.md").read_bytes()
     assert main.main(["resume", "--run-id", directory.name]) == 0
-    assert len(model.orientation.requests) == 5 and len(model.research.requests) == 2
-    assert len(pages.scraped) == 3 and len(pages.mapped) == 1
+    assert len(model.requests) == 5 and len(pages.scraped) == 2
+    assert (directory / "system.md").read_bytes() == frozen
 
 
-def test_orientation_only_remains_orientation_on_resume(
-    tmp_path: Path,
-    providers: tuple[WorkflowModel, FakePages],
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_historical_runs_are_readable_but_never_execute_or_mutate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
-    model, _ = providers
-    assert main.main([*START, "--orientation-only"]) == 0
-    directory = next((tmp_path / "data/runs").iterdir())
-    run = Run.model_validate(read_json(directory, "run.json"))
-    assert run.workflow_intent is not None and not run.workflow_intent.full_workflow
-    assert run.workflow_intent.model_calls == 30
-    assert run.stage == "orientation" and run.status == "complete"
-    assert not (directory / RESEARCH_START).exists()
-    assert main.main(["resume", "--run-id", directory.name]) == 0
-    assert not model.research.requests and len(model.orientation.requests) == 5
-    # Explicit extension is still available for these runs.
-    assert (
-        main.main(
-            [
-                "research",
-                "--run-id",
-                directory.name,
-                "--model-calls",
-                "5",
-                "--page-budget",
-                "2",
-                "--max-input-bytes",
-                "160000",
+    from research_agent.conversation import messages
+    from research_agent.dashboard import artifact_names, state
+
+    directory, run, _, _ = setup_run(tmp_path)
+    saved = run.model_dump(mode="json")
+    saved.update(version=version, stage="orientation", status="waiting")
+    save_json(directory, "run.json", saved)
+    save_json(
+        directory,
+        "questions.json",
+        {
+            "questions": [
+                {"id": "Q1", "question": "Historical question", "status": "open"}
             ]
-        )
-        == 0
+        },
     )
-    assert len(model.research.requests) == 2
-
-
-@pytest.mark.parametrize("failure", ["map", "limit"])
-def test_orientation_failure_stops_then_fresh_resume_continues_workflow(
-    tmp_path: Path,
-    providers: tuple[WorkflowModel, FakePages],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    failure: str,
-) -> None:
-    model, pages = providers
-    if failure == "map":
-        pages.fail_map = True
-    else:
-        monkeypatch.setenv("RESEARCH_MAX_MODEL_CALLS", "1")
-    assert main.main(START) == 1
-    directory = next((tmp_path / "data/runs").iterdir())
-    assert not (directory / RESEARCH_START).exists() and not model.research.requests
-    output = capsys.readouterr().out
-    assert "Orientation incomplete" in output and "resume --run-id" in output
-    assert "Run summary · Complete" not in output
-    assert "continuing to research" not in output
-    fresh_model, fresh_pages = WorkflowModel(), FakePages()
-    monkeypatch.setattr(main, "OpenAIModel", lambda key, timeout: fresh_model)
-    monkeypatch.setattr(main, "FirecrawlPages", lambda key, settings: fresh_pages)
-    assert (
-        main.main(["resume", "--run-id", directory.name, "--max-model-calls", "5"]) == 0
-    )
-    run = Run.model_validate(read_json(directory, "run.json"))
-    assert run.stage == "research" and run.status == "complete"
-    assert run.settings.max_model_calls == 35 and run.model_calls == 7
-    assert len(fresh_model.orientation.requests) == (0 if failure == "map" else 4)
-    assert len(fresh_pages.scraped) == (1 if failure == "map" else 2)
-
-
-@pytest.mark.parametrize(
-    "boundary", ["before_snapshot", "after_snapshot", "after_activation"]
-)
-def test_fresh_resume_across_automatic_handoff(
-    tmp_path: Path,
-    providers: tuple[WorkflowModel, FakePages],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    boundary: str,
-) -> None:
-    model, _ = providers
-    begin, save = main.begin_research, agent.save_json
-
-    def interrupted_begin(*args: object, **kwargs: object) -> None:
-        if boundary == "after_activation":
-            begin(*args, **kwargs)
-        raise OSError("handoff interruption")
-
-    def interrupted_snapshot(directory: Path, name: str, value: object) -> None:
-        save(directory, name, value)
-        if name == RESEARCH_START:
-            raise OSError("handoff interruption")
-
-    with monkeypatch.context() as patch:
-        if boundary == "after_snapshot":
-            patch.setattr(lifecycle, "save_json", interrupted_snapshot)
-        else:
-            patch.setattr(main, "begin_research", interrupted_begin)
-        assert main.main(START) == 1
-    directory = next((tmp_path / "data/runs").iterdir())
-    assert len(model.orientation.requests) == 5 and not model.research.requests
-    output = capsys.readouterr().out
-    assert "Research incomplete" in output and "resume --run-id" in output
-    assert "Run summary · Complete" not in output
-    preserved = {
-        path: path.read_bytes()
-        for path in directory.rglob("*")
-        if path.is_file()
-        and path.name
-        not in {
-            "run.json",
-            "firecrawl-counts.json",
-            "events.jsonl",
-            "context.json",
-            "profile.md",
-            "questions.json",
-            "source_index.json",
-        }
+    (directory / "profile.md").write_text("# Historical profile")
+    before = {
+        str(p.relative_to(directory)): p.read_bytes()
+        for p in directory.rglob("*")
+        if p.is_file()
     }
-    fresh_model, fresh_pages = WorkflowModel(), FakePages()
-    monkeypatch.setattr(main, "OpenAIModel", lambda key, timeout: fresh_model)
-    monkeypatch.setattr(main, "FirecrawlPages", lambda key, settings: fresh_pages)
-    assert main.main(["resume", "--run-id", directory.name]) == 0
-    run = Run.model_validate(read_json(directory, "run.json"))
-    assert run.stage == "research" and run.status == "complete"
-    assert run.model_calls == 7 and run.settings.max_model_calls == 35
-    assert run.research_page_budget == 20 and run.research_page_attempts == 1
-    assert not fresh_model.orientation.requests and not fresh_pages.mapped
-    assert len(fresh_model.research.requests) == 2 and len(fresh_pages.scraped) == 1
-    assert all(path.read_bytes() == data for path, data in preserved.items())
-
-
-def test_active_research_resume_does_not_reset_allowances(
-    tmp_path: Path,
-    providers: tuple[WorkflowModel, FakePages],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    model = WorkflowModel(two_reads=True)
-    monkeypatch.setattr(main, "OpenAIModel", lambda key, timeout: model)
-    assert main.main([*START, "--page-budget", "1"]) == 1
-    directory = next((tmp_path / "data/runs").iterdir())
-    snapshot = (directory / RESEARCH_START).read_bytes()
-    output = capsys.readouterr().out
-    assert "Research incomplete" in output and "page budget exhausted" in output
-    assert "Run summary · Complete" not in output
-    fresh_model, fresh_pages = WorkflowModel(two_reads=True), FakePages()
-    monkeypatch.setattr(main, "OpenAIModel", lambda key, timeout: fresh_model)
-    monkeypatch.setattr(main, "FirecrawlPages", lambda key, settings: fresh_pages)
-    assert (
-        main.main(
-            [
-                "resume",
-                "--run-id",
-                directory.name,
-                "--page-budget",
-                "3",
-                "--max-model-calls",
-                "40",
-            ]
+    assert state(directory)["questions"]["questions"][0]["id"] == "Q1"
+    assert "profile.md" in artifact_names(directory) and messages(directory) == []
+    manager = Workspace(tmp_path)
+    for action in (
+        lambda: manager.resume(run.run_id),
+        lambda: manager.receive(run.run_id, Message(id="old", text="No execution")),
+        lambda: manager.stop(run.run_id),
+    ):
+        with pytest.raises(ValueError, match="view"):
+            action()
+    monkeypatch.setenv("RESEARCH_DATA_DIR", str(tmp_path.parent))
+    # Direct runtime must also refuse the old workflow before provider work.
+    old = Run.model_validate(saved)
+    with pytest.raises(ValueError, match="view-only"):
+        run_agent(
+            directory,
+            old,
+            FakeModel(run.inputs),
+            ResearchTools(directory, run.inputs, run.settings, FakePages(), old),
         )
-        == 0
+    assert not manager.workers
+    after = {
+        str(p.relative_to(directory)): p.read_bytes()
+        for p in directory.rglob("*")
+        if p.is_file()
+    }
+    assert after == before
+
+
+def test_workspace_start_uses_one_allowance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, run, _, _ = setup_run(tmp_path)
+    manager = Workspace(tmp_path)
+    launches = []
+    monkeypatch.setattr(manager, "resume", launches.append)
+    request = StartRequest(inputs=run.inputs, settings=run.settings, page_budget=7)
+    run_id = manager.create(request)
+    saved = read_json(tmp_path / run_id, "run.json")
+    assert saved["version"] == 4 and saved["stage"] == "product_research"
+    assert (
+        saved["research_page_budget"] == 7
+        and saved["settings"]["max_model_calls"] == 30
     )
-    run = Run.model_validate(read_json(directory, "run.json"))
-    assert run.model_calls == 8 and run.settings.max_model_calls == 40
-    assert run.research_page_budget == 3 and run.research_page_attempts == 2
-    assert not fresh_model.orientation.requests and not fresh_pages.mapped
-    assert len(fresh_model.research.requests) == 1 and len(fresh_pages.scraped) == 1
-    assert (directory / RESEARCH_START).read_bytes() == snapshot
+    assert launches == [run_id] and "workflow_intent" not in saved

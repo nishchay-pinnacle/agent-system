@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from test_orientation import execute, setup_run
+from test_runtime import execute, setup_run
 
 from research_agent.dashboard import events, handler, state
 from research_agent.events import Activity
@@ -28,7 +28,7 @@ def test_state_events_and_legacy_fields(tmp_path: Path) -> None:
     assert "[redacted]" in json.dumps(update)
     assert events(directory, update["offset"])["events"] == []
     snapshot = state(directory)
-    assert snapshot["questions"]["questions"][0]["id"] == "Q1"
+    assert snapshot["questions"] is None
     assert snapshot["sources"][0]["content"]
     assert snapshot["context"]["request_bytes"] > 0
     legacy = tmp_path / "legacy"
@@ -167,7 +167,8 @@ def test_continuation_endpoint_checks_origin_request_and_allowances(
                 ({"request_id": "stale"}, origin, 400),
                 ({"additional_calls": -1}, origin, 400),
                 ({"additional_calls": 1000}, origin, 400),
-                ({"additional_pages": 1}, origin, 400),
+                ({"additional_pages": 10000}, origin, 400),
+                ({"additional_pages": 1}, origin, 204),
                 ({}, origin, 204),
                 ({}, origin, 204),
             ]:

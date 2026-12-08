@@ -8,6 +8,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal
+from urllib.parse import quote
 
 from pydantic import (
     JsonValue,
@@ -48,13 +49,17 @@ def write_text(directory: Path, name: str, content: str) -> None:
     path = local_path(directory, name)
     path.parent.mkdir(parents=True, exist_ok=True)
     if (
-        name in {"profile.md", "questions.json", "research/completion.json"}
+        (
+            name in {"profile.md", "questions.json", "research/completion.json"}
+            or name.startswith("artifacts/")
+            and name.endswith(".md")
+        )
         and path.exists()
         and path.read_text(encoding="utf-8") != content
     ):
         old = path.read_text(encoding="utf-8")
         digest = hashlib.sha256(old.encode()).hexdigest()
-        write_text(directory, f"versions/{name.replace('/', '_')}/{digest}", old)
+        write_text(directory, f"{version_directory(name)}/{digest}", old)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as handle:
@@ -116,4 +121,11 @@ def record_firecrawl_call(directory: Path, operation: Literal["scrape", "map"]) 
     save_json(directory, "debug/firecrawl-counts.json", counts.model_dump())
 
 
-RESEARCH_START = "research/start.json"
+def version_directory(name: str) -> str:
+    # Keep historical locations; encode new nested paths without underscore collisions.
+    key = (
+        "research_completion.json"
+        if name == "research/completion.json"
+        else quote(name, safe="!'()*")
+    )
+    return f"versions/{key}"

@@ -72,16 +72,12 @@ export function createNavigation({ document, post, showError, selectRun }) {
       const result = await post('start', {
         inputs: Object.fromEntries(['company', 'product', 'company_url', 'product_url', 'instructions'].map(key => [key, form.get(key)])),
         settings: {
-          model: form.get('model'), max_model_calls: number('orientation_calls'),
+          model: form.get('model'), max_model_calls: number('model_calls'),
           max_input_bytes: number('max_input_bytes'), output_tokens: number('output_tokens'),
           timeout_seconds: number('timeout_seconds'), map_limit: number('map_limit'),
           index_result_limit: number('index_result_limit'),
         },
-        workflow: {
-          full_workflow: !form.has('orientation_only'), model_calls: number('model_calls'),
-          page_budget: number('page_budget'), max_input_bytes: number('max_input_bytes'),
-          index_result_limit: number('index_result_limit'),
-        },
+        page_budget: number('page_budget'),
       }, selected);
       selectRun(result.run_id);
       $('start').close();

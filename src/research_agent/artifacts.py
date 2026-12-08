@@ -1,13 +1,34 @@
-"""Research artifact validation, updates, and completion."""
+"""Restricted durable documents and revision-bound explicit completion."""
+
+import hashlib
+from pathlib import Path, PurePosixPath
 
 from pydantic import JsonValue
 
 from research_agent.errors import ToolInputError
-from research_agent.models import (
-    QuestionIndex,
-)
 from research_agent.sources import Sources
-from research_agent.storage import local_path, read_json, save_json, write_text
+from research_agent.storage import (
+    local_path,
+    read_json,
+    save_json,
+    version_directory,
+    write_text,
+)
+
+
+def editable_document(name: str) -> bool:
+    path = PurePosixPath(name)
+    return (
+        name == str(path)
+        and not path.is_absolute()
+        and ".." not in path.parts
+        and (
+            name == "profile.md"
+            or len(path.parts) > 1
+            and path.parts[0] == "artifacts"
+            and path.suffix == ".md"
+        )
+    )
 
 
 class ResearchArtifacts:
@@ -15,161 +36,108 @@ class ResearchArtifacts:
         self.sources = sources
         self.directory = sources.directory
 
-    def complete(self) -> bool:
-        ready = self.sources.validate_artifacts()
-        profile = local_path(self.directory, "profile.md")
-        index = local_path(self.directory, "site_index.json")
-        if self.sources.stage == "research":
-            completion = local_path(self.directory, "research/completion.json")
-            if not completion.exists():
-                return False
-            reason = read_json(self.directory, "research/completion.json").get("reason")
-            if not isinstance(reason, str) or not reason.strip():
-                raise ValueError("Invalid saved research completion reason")
-        if profile.exists():
-            self.validate_profile(profile.read_text())
-        questions = local_path(self.directory, "questions.json")
-        if questions.exists():
-            self.validate_questions(
-                QuestionIndex.model_validate(
-                    read_json(self.directory, "questions.json")
-                ),
-                finishing=self.sources.stage == "research",
-            )
-        return (
-            questions.exists()
-            and ready
-            and profile.exists()
-            and bool(profile.read_text().strip())
-            and index.exists()
+    def document_path(self, name: str) -> Path:
+        if not editable_document(name):
+            raise ToolInputError("Use profile.md or a Markdown file inside artifacts/")
+        try:
+            return local_path(self.directory, name)
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
+
+    def revision(self, name: str) -> str:
+        return hashlib.sha256(local_path(self.directory, name).read_bytes()).hexdigest()
+
+    def list_documents(self) -> dict[str, JsonValue]:
+        names = (
+            ["profile.md"] if local_path(self.directory, "profile.md").is_file() else []
         )
+        names.extend(
+            str(p.relative_to(self.directory))
+            for p in local_path(self.directory, "artifacts").rglob("*.md")
+            if p.is_file()
+        )
+        documents: list[JsonValue] = []
+        for name in sorted(names):
+            self.document_path(name)
+            documents.append({"path": name, "revision": self.revision(name)})
+        return {"documents": documents, "sources": list(self.sources.saved_sources())}
 
-    def validate_questions(
-        self, index: QuestionIndex, *, finishing: bool = False
-    ) -> QuestionIndex:
-        index = index.model_copy(deep=True)
-        ids = [q.id for q in index.questions]
-        if len(ids) != len(set(ids)):
-            raise ToolInputError("Question IDs must be unique")
-        if index.active_question_id is not None and not any(
-            q.id == index.active_question_id and q.status == "open"
-            for q in index.questions
-        ):
-            raise ToolInputError("Active question must exist and be open")
-        sources = self.sources.source_index()
-        previous = {}
-        if local_path(self.directory, "questions.json").exists():
-            previous = {
-                q.id: q
-                for q in QuestionIndex.model_validate(
-                    read_json(self.directory, "questions.json")
-                ).questions
-            }
-        missing = set(previous) - set(ids)
-        if missing:
+    def read_document(self, name: str) -> dict[str, JsonValue]:
+        if name in self.sources.saved_sources():
+            path = local_path(self.directory, name)
+        else:
+            path = self.document_path(name)
+        if not path.is_file():
             raise ToolInputError(
-                "Existing questions cannot be removed: "
-                + ", ".join(sorted(missing))
-                + ". Retain each question; for a merge use status merged, merged_into, and closure_reason."
+                "Document does not exist; use list_documents to discover saved material"
             )
-        by_id = {q.id: q for q in index.questions}
-        for question in index.questions:
-            if question.status == "merged":
-                target = by_id.get(question.merged_into or "")
-                if (
-                    target is None
-                    or target.id == question.id
-                    or target.status == "merged"
-                    or not question.closure_reason
-                ):
-                    raise ToolInputError(
-                        "Merged questions require a distinct, existing non-merged target and closure_reason"
-                    )
-            elif question.merged_into is not None:
-                raise ToolInputError("Only merged questions may have merged_into")
-            assessments = (
-                {a.source_id: a for a in previous[question.id].source_assessments}
-                if question.id in previous
-                else {}
-            )
-            submitted: dict[str, bool] = {}
-            for assessment in question.source_assessments:
-                if assessment.source_id not in sources:
-                    raise ToolInputError(
-                        f"Source {assessment.source_id} is not saved evidence"
-                    )
-                if (
-                    assessment.source_id in submitted
-                    and submitted[assessment.source_id] != assessment.useful
-                ):
-                    raise ToolInputError("Conflicting duplicate source assessments")
-                submitted[assessment.source_id] = assessment.useful
-                old = assessments.get(assessment.source_id)
-                if old and old.useful and not assessment.useful:
-                    raise ToolInputError(
-                        "Useful evidence cannot be changed into an unproductive reread"
-                    )
-                if old and not old.useful and assessment.useful:
-                    del assessments[assessment.source_id]
-                assessments[assessment.source_id] = assessment
-            question.source_assessments = list(assessments.values())
-            self.sources.validate_citations(question.answer or "")
-            if question.status == "answered" and (
-                not question.answer or not question.answer_basis
-            ):
-                raise ToolInputError(
-                    "Answered questions require an answer and answer_basis"
-                )
-            if question.status == "needs_interview" and not question.closure_reason:
-                raise ToolInputError(
-                    "Deferred questions require a closure reason, including exhausted public leads when fewer than three unproductive pages"
-                )
-            if finishing and question.status == "open":
-                raise ToolInputError("Cannot finish with open questions")
-        return index
-
-    def update_questions(self, index: QuestionIndex) -> dict[str, JsonValue]:
-        saved = self.validate_questions(index)
-        save_json(self.directory, "questions.json", saved.model_dump(mode="json"))
         return {
-            "index": saved.model_dump(mode="json"),
-            "progress": {q.id: q.unproductive_pages for q in saved.questions},
+            "path": name,
+            "content": path.read_text(encoding="utf-8"),
+            "revision": self.revision(name),
         }
 
-    def validate_profile(self, content: str) -> None:
-        if not content.strip():
-            raise ToolInputError("Profile must contain nonempty Markdown")
-        if self.sources.stage == "orientation":
-            if not self.sources.pages_read():
-                raise ToolInputError(
-                    "Read both starting pages before writing the profile"
-                )
-            for url in self.sources.inputs.urls:
-                if not any(
-                    value == url and f"[{key}]" in content
-                    for key, value in self.sources.source_index().items()
-                ):
-                    raise ToolInputError(
-                        "Profile must reference every starting source using its short source ID"
-                    )
+    def write_document(self, name: str, content: str) -> dict[str, JsonValue]:
+        path = self.document_path(name)
         self.sources.validate_citations(content)
+        previous = self.revision(name) if path.exists() else None
+        revision = hashlib.sha256(content.encode()).hexdigest()
+        write_text(self.directory, name, content)
+        return {
+            "artifact": name,
+            "revision": revision,
+            "previous_revision": previous,
+            "previous_version": f"{version_directory(name)}/{previous}"
+            if previous and previous != revision
+            else None,
+        }
 
-    def update_profile(self, content: str) -> dict[str, JsonValue]:
-        self.validate_profile(content)
-        write_text(self.directory, "profile.md", content)
-        return {"artifact": "profile.md", "saved": True}
+    def validate_profile(self) -> str:
+        path = self.document_path("profile.md")
+        if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+            raise ToolInputError("Save a nonempty profile.md before finishing")
+        self.sources.validate_citations(path.read_text(encoding="utf-8"))
+        return self.revision("profile.md")
+
+    def complete(self) -> bool:
+        path = local_path(self.directory, "research/completion.json")
+        if not path.exists():
+            return False
+        completion = read_json(self.directory, "research/completion.json")
+        run = self.sources.run
+        return bool(
+            run
+            and completion.get("interaction") == run.interaction
+            and completion.get("reason")
+            and completion.get("profile_revision") == self.validate_profile()
+        )
 
     def finish_research(
-        self, reason: str, profile: str, question_index: QuestionIndex
+        self, profile: str, reason: str, unresolved_gaps: list[str]
     ) -> dict[str, JsonValue]:
-        if self.sources.stage != "research":
-            raise ToolInputError("Research is not active")
-        if not reason.strip() or not profile.strip():
-            raise ToolInputError("Provide a nonempty profile and completion reason")
+        if profile != "profile.md" or not reason.strip():
+            raise ToolInputError(
+                "Identify profile.md and explain why it is sufficient for the research purpose"
+            )
+        revision = self.validate_profile()
         self.sources.validate_artifacts()
-        self.sources.validate_citations(profile)
-        index = self.validate_questions(question_index, finishing=True)
-        write_text(self.directory, "profile.md", profile)
-        save_json(self.directory, "questions.json", index.model_dump(mode="json"))
-        save_json(self.directory, "research/completion.json", {"reason": reason})
-        return {"artifact": "research/completion.json", "finished": True}
+        run = self.sources.run
+        if run is None:
+            raise ValueError("Completion requires a saved run")
+        save_json(
+            self.directory,
+            "research/completion.json",
+            {
+                "profile": profile,
+                "profile_revision": revision,
+                "reason": reason,
+                "unresolved_gaps": unresolved_gaps,
+                "interaction": run.interaction,
+            },
+        )
+        return {
+            "artifact": profile,
+            "revision": revision,
+            "completion": "research/completion.json",
+            "finished": True,
+        }

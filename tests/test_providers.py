@@ -53,7 +53,7 @@ def test_openai_sdk_sends_exact_model_and_tools(
     result = OpenAIModel("fake-key", 12).generate(
         {
             "model": "explicit-test-model",
-            "instructions": "Orientation only",
+            "instructions": "Product research",
             "input": [{"role": "user", "content": "Read the company page"}],
             "tools": list(definitions()),
             "tool_choice": "required",
@@ -70,9 +70,12 @@ def test_openai_sdk_sends_exact_model_and_tools(
         "request_continuation",
         "wait_for_operator",
         "read_page",
-        "update_profile",
+        "list_documents",
+        "read_document",
+        "write_document",
+        "query_site_index",
+        "finish_research",
         "build_site_index",
-        "update_questions",
     }
 
 
@@ -134,7 +137,7 @@ def test_firecrawl_sdk_scrape_map_options_and_capture_fields(
 def test_provider_context_error_preserves_progress_and_resume(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from test_orientation import FakeModel, FakePages, execute, setup_run
+    from test_runtime import FakeModel, FakePages, execute, setup_run
 
     from research_agent.models import Run
     from research_agent.storage import read_json

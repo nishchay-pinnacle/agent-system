@@ -1,4 +1,4 @@
-"""Stage-scoped tool validation and explicit dispatch."""
+"""Product-research tool validation and explicit dispatch."""
 
 from pathlib import Path
 
@@ -8,35 +8,38 @@ from research_agent.artifacts import ResearchArtifacts
 from research_agent.errors import ToolInputError
 from research_agent.models import (
     ContinuationArgs,
+    DocumentArgs,
     FinishArgs,
     IndexArgs,
     Inputs,
-    ProfileArgs,
+    ListDocumentsArgs,
     QueryArgs,
-    QuestionIndex,
     ReadArgs,
     Run,
     Settings,
     WaitArgs,
+    WriteDocumentArgs,
 )
 from research_agent.providers import Pages
 from research_agent.sources import Sources
-from research_agent.urls import public_url
 
 
-def tool_models(stage: str) -> dict[str, type[BaseModel]]:
-    common: dict[str, type[BaseModel]] = {
-        "request_continuation": ContinuationArgs,
-        "wait_for_operator": WaitArgs,
+def tool_models(stage: str = "product_research") -> dict[str, type[BaseModel]]:
+    if stage != "product_research":
+        raise ValueError(
+            "Historical workflow is view-only; start a new product-research run"
+        )
+    return {
         "read_page": ReadArgs,
-        "update_profile": ProfileArgs,
-        "update_questions": QuestionIndex,
+        "build_site_index": IndexArgs,
+        "query_site_index": QueryArgs,
+        "list_documents": ListDocumentsArgs,
+        "read_document": DocumentArgs,
+        "write_document": WriteDocumentArgs,
+        "wait_for_operator": WaitArgs,
+        "request_continuation": ContinuationArgs,
+        "finish_research": FinishArgs,
     }
-    if stage == "orientation":
-        return {**common, "build_site_index": IndexArgs}
-    if stage == "research":
-        return {**common, "query_site_index": QueryArgs, "finish_research": FinishArgs}
-    raise ValueError("Unsupported research stage")
 
 
 class ResearchTools:
@@ -54,30 +57,26 @@ class ResearchTools:
     def execute(self, name: str, arguments: str) -> dict[str, JsonValue]:
         models = tool_models(self.sources.stage)
         if name not in models:
-            raise ToolInputError(f"Tool is unavailable during {self.sources.stage}")
+            raise ToolInputError("Unknown product-research tool")
         try:
             args = models[name].model_validate_json(arguments)
-            if isinstance(args, ReadArgs):
-                args.url = public_url(args.url)
-            elif isinstance(args, IndexArgs):
-                args.site_url = public_url(args.site_url)
         except ValidationError as exc:
             errors = "; ".join(
                 error["msg"] for error in exc.errors(include_input=False)
             )
             raise ToolInputError(f"Invalid {name} arguments: {errors}") from exc
-        except ValueError as exc:
-            raise ToolInputError(str(exc)) from exc
         if isinstance(args, WaitArgs):
             return {"question": args.question, "waiting": True}
         if isinstance(args, ContinuationArgs):
             return args.model_dump(mode="json")
-        if isinstance(args, QuestionIndex):
-            return self.artifacts.update_questions(args)
         if isinstance(args, ReadArgs):
             return self.sources.read_page(args.url)
-        if isinstance(args, ProfileArgs):
-            return self.artifacts.update_profile(args.content)
+        if isinstance(args, WriteDocumentArgs):
+            return self.artifacts.write_document(args.path, args.content)
+        if isinstance(args, DocumentArgs):
+            return self.artifacts.read_document(args.path)
+        if isinstance(args, ListDocumentsArgs):
+            return self.artifacts.list_documents()
         if isinstance(args, IndexArgs):
             return self.sources.build_site_index(args.site_url)
         if isinstance(args, QueryArgs):
@@ -90,6 +89,6 @@ class ResearchTools:
             )
         if isinstance(args, FinishArgs):
             return self.artifacts.finish_research(
-                args.reason, args.profile, args.question_index
+                args.profile, args.reason, args.unresolved_gaps
             )
         raise ToolInputError("Unsupported tool arguments")

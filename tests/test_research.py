@@ -4,16 +4,14 @@ import json
 from pathlib import Path
 
 import pytest
-from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import JsonValue
-from test_orientation import FakePages, execute, setup_run
+from test_runtime import FakePages, setup_run
 
 from research_agent.agent import run_agent
 from research_agent.errors import ToolInputError
-from research_agent.lifecycle import begin_research
 from research_agent.models import Capture, Entry, Run
 from research_agent.providers import CREATE_PARAMS
-from research_agent.storage import RESEARCH_START, read_json, source_id
+from research_agent.storage import read_json, save_run, source_id
 from research_agent.tools import ResearchTools
 
 
@@ -89,35 +87,13 @@ class ResearchModel:
         assert completed < len(self.steps), "Unexpected extra model call"
         name, arguments = self.steps[completed]
         if name == "finish_research":
-            latest = next(
-                (
-                    json.loads(item["arguments"])["content"]
-                    for item in reversed(items)
-                    if isinstance(item, dict)
-                    and item.get("type") == "function_call"
-                    and item.get("name") == "update_profile"
-                ),
-                "# Final profile [S1]",
-            )
             arguments = {
-                "profile": latest,
-                "question_index": {
-                    "active_question_id": None,
-                    "questions": [
-                        {
-                            "id": "Q1",
-                            "question": "Where is the product available?",
-                            "status": "needs_interview",
-                            "priority_reason": "Adoption feasibility",
-                            "answer": None,
-                            "answer_basis": None,
-                            "source_assessments": [],
-                            "closure_reason": "Unresolved through public research: plausible public leads exhausted.",
-                        }
-                    ],
-                },
+                "profile": "profile.md",
+                "unresolved_gaps": ["Regional availability"],
                 **arguments,
             }
+        if name == "write_document":
+            arguments = {"path": "profile.md", **arguments}
         return {
             "status": "completed",
             "usage": {"input_tokens": 100, "output_tokens": 20},
@@ -132,11 +108,17 @@ class ResearchModel:
         }
 
 
-def oriented(tmp_path: Path) -> tuple[Path, Run, CompanyPages]:
-    directory, run, model, _ = setup_run(tmp_path, max_model_calls=5)
+def prepared_run(tmp_path: Path) -> tuple[Path, Run, CompanyPages]:
+    directory, run, _, _ = setup_run(tmp_path)
     pages = CompanyPages()
-    execute(directory, run, model, pages)
-    assert run.status == "complete" and run.model_calls == 5
+    tools = ResearchTools(directory, run.inputs, run.settings, pages, run)
+    for url in run.inputs.urls:
+        tools.sources.read_page(url)
+    tools.artifacts.write_document(
+        "profile.md", "# Provisional product profile [S1] [S2]"
+    )
+    tools.sources.build_site_index(run.inputs.site_url)
+    save_run(directory, run)
     return directory, run, pages
 
 
@@ -148,129 +130,21 @@ def enter(
     budget: int = 6,
     allowance: int = 96000,
 ) -> ResearchTools:
-    tools = ResearchTools(directory, run.inputs, run.settings, pages, run)
-    begin_research(
-        directory,
-        run,
-        tools,
-        model_calls=calls,
-        page_budget=budget,
-        max_input_bytes=allowance,
-    )
-    tools.sources.settings = run.settings
-    return tools
+    run.settings.max_model_calls = calls
+    run.settings.max_input_bytes = allowance
+    run.research_page_budget = run.research_page_attempts + budget
+    save_run(directory, run)
+    return ResearchTools(directory, run.inputs, run.settings, pages, run)
 
 
 def profile(url: str, title: str = "Supported profile") -> str:
     return f"# {title}\nExports require Pro. Regional availability remains unresolved.\n[S1]"
 
 
-def test_research_continuation_preserves_orientation_and_retains_all_exchanges(
-    tmp_path: Path,
-) -> None:
-    directory, run, pages = oriented(tmp_path)
-    original = {
-        path: path.read_bytes()
-        for path in directory.rglob("*")
-        if path.is_file()
-        and path.name
-        not in {
-            "run.json",
-            "profile.md",
-            "firecrawl-counts.json",
-            "events.jsonl",
-            "context.json",
-            "questions.json",
-            "source_index.json",
-        }
-    }
-    current_profile = (
-        profile(run.inputs.company_url, "User's exact current profile") + " [S2]"
-    )
-    (directory / "profile.md").write_text(current_profile)
-    tools = enter(directory, run, pages)
-    assert run.stage == "research" and run.status == "incomplete"
-    assert run.settings.max_model_calls == 17
-    steps = [
-        ("query_site_index", {"query": '"product api"', "limit": 10}),
-        ("read_page", {"url": "https://example.com/docs"}),
-        ("update_profile", {"content": profile("https://example.com/docs")}),
-        ("read_page", {"url": "https://docs.vendor.test/api"}),
-        (
-            "update_profile",
-            {
-                "content": profile(
-                    "https://docs.vendor.test/api", "Revised product understanding"
-                )
-            },
-        ),
-        (
-            "finish_research",
-            {
-                "reason": "Important areas are documented; remaining regional questions need a team interview."
-            },
-        ),
-    ]
-    model = ResearchModel(steps)
-    run_agent(directory, run, model, tools)
-    assert run.status == "complete" and run.stage == "research"
-    assert run.model_calls == 11 and run.research_page_attempts == 2
-    assert len(pages.mapped) == 1  # No repeated orientation or map.
-    assert len(model.requests) == 6
-    first = model.requests[0]
-    assert (
-        "name: research" in first["instructions"]
-        and "name: orientation" not in first["instructions"]
-    )
-    assert "build the company site index, then stop" not in str(first)
-    assert "research is now active" in first["input"][-2]["content"]
-    assert "Full evidence for https://example.com/" in str(first["input"])
-    assert "Target campaign product: Widget" in first["input"][0]["content"]
-    assert {tool["name"] for tool in first["tools"]} == {
-        "request_continuation",
-        "wait_for_operator",
-        "query_site_index",
-        "read_page",
-        "update_profile",
-        "finish_research",
-        "update_questions",
-    }
-    final_input = model.requests[-1]["input"]
-    assert len(final_input) == 33  # Original exchanges plus eleven budget messages.
-    assert "Full evidence for https://example.com/docs" in str(final_input)
-    assert "Full evidence for https://docs.vendor.test/api" in str(final_input)
-    assert "Supported profile" in str(
-        final_input
-    ) and "Revised product understanding" in str(final_input)
-    assert (directory / "profile.md").read_text() == steps[4][1]["content"]
-    assert (
-        read_json(directory, "research/completion.json")["reason"]
-        == steps[-1][1]["reason"]
-    )
-    assert read_json(directory, RESEARCH_START)["history"][0] == "user.json"
-    assert all(path.read_bytes() == value for path, value in original.items())
-    with SqliteSaver.from_conn_string(
-        str(directory / "research/checkpoints.sqlite")
-    ) as saver:
-        state = saver.get({"configurable": {"thread_id": run.run_id}})["channel_values"]
-    assert "baseline" not in state and len(state["history"]) == 35
-    reopened = Run.model_validate(read_json(directory, "run.json"))
-    fresh_pages, fresh_model = CompanyPages(), ResearchModel(steps)
-    run_agent(
-        directory,
-        reopened,
-        fresh_model,
-        ResearchTools(directory, run.inputs, run.settings, fresh_pages),
-    )
-    assert (
-        not fresh_model.requests and not fresh_pages.scraped and not fresh_pages.mapped
-    )
-
-
 def test_index_search_phrases_paths_pagination_and_cache_indicators(
     tmp_path: Path,
 ) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     first = tools.sources.query_site_index('"PRODUCT api"', limit=2)
     assert first["total_matches"] == 3 and first["returned_matches"] == 2
@@ -304,52 +178,26 @@ def test_index_search_phrases_paths_pagination_and_cache_indicators(
         is True
     )
     tools.sources.read_page("https://example.com/docs")
-    assert len(pages.scraped) == before + 1 and run.research_page_attempts == 1
+    assert len(pages.scraped) == before + 1 and run.research_page_attempts == 3
     with pytest.raises(ValueError):
         tools.execute("query_site_index", '{"query":"", "limit":51}')
     with pytest.raises(ToolInputError, match="Unclosed quote"):
         tools.sources.query_site_index('"unterminated')
 
 
-def test_research_url_scope_and_redirects(tmp_path: Path) -> None:
-    directory, run, pages = oriented(tmp_path)
-    tools = enter(directory, run, pages)
-    for url in (
-        "https://example.com/linked",
-        "https://help.example.com/guide",
-        "https://docs.vendor.test/api",
-    ):
-        assert tools.sources.read_page(url)["source"] == f"sources/{source_id(url)}.md"
-    for url in (
-        "https://example.com/arbitrary",
-        "https://unrelated.test/",
-        "https://docs.vendor.test/other",
-        "http://127.0.0.1/private",
-    ):
-        before = len(pages.scraped)
-        with pytest.raises(ValueError):
-            tools.execute("read_page", json.dumps({"url": url}))
-        assert len(pages.scraped) == before
-    result = tools.sources.read_page("https://example.com/redirect")
-    assert result["recoverable"] is True and "scope" in result["error"]
-    assert not (
-        directory / f"sources/{source_id('https://example.com/redirect')}.json"
-    ).exists()
-
-
 def test_unsupported_blocked_pages_and_persisted_fetch_budget(tmp_path: Path) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages, budget=2)
     before = len(pages.scraped)
     assert (
         tools.sources.read_page("https://example.com/spec.pdf")["recoverable"] is True
     )
-    assert len(pages.scraped) == before and run.research_page_attempts == 0
+    assert len(pages.scraped) == before and run.research_page_attempts == 2
     for url in ("https://example.com/blocked", "https://example.com/media"):
         result = tools.sources.read_page(url)
         assert result["recoverable"] is True and "source" not in result
         assert (directory / result["capture"]).exists()
-    assert run.research_page_attempts == 2
+    assert run.research_page_attempts == 4
     reopened = Run.model_validate(read_json(directory, "run.json"))
     fresh = ResearchTools(
         directory, reopened.inputs, reopened.settings, pages, reopened
@@ -359,19 +207,21 @@ def test_unsupported_blocked_pages_and_persisted_fetch_budget(tmp_path: Path) ->
     assert len(pages.scraped) == before + 2
     # Already saved starting sources remain readable even at the page budget.
     assert fresh.sources.read_page(run.inputs.company_url)["source"]
-    assert reopened.research_page_attempts == 2
+    assert reopened.research_page_attempts == 4
 
 
 def test_research_integrity_and_citation_validation(tmp_path: Path) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     tools.sources.read_page("https://example.com/docs")
     supported = profile("https://example.com/docs") + " [S3]"
-    tools.artifacts.update_profile(supported)
+    tools.artifacts.write_document("profile.md", supported)
     with pytest.raises(ToolInputError, match="not saved evidence"):
-        tools.artifacts.update_profile("[Invented](sources/s_0000000000000000.md)")
+        tools.artifacts.write_document(
+            "profile.md", "[Invented](sources/s_0000000000000000.md)"
+        )
     with pytest.raises(ToolInputError, match="Invalid local source citation"):
-        tools.artifacts.update_profile("[Escape](../sources/other.md)")
+        tools.artifacts.write_document("profile.md", "[Escape](../sources/other.md)")
     assert (directory / "profile.md").read_text() == supported
     source = directory / f"sources/{source_id('https://example.com/docs')}.md"
     source.write_text("corrupted")
@@ -379,53 +229,8 @@ def test_research_integrity_and_citation_validation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="invalid hash"):
         tools.sources.read_page("https://example.com/docs")
     with pytest.raises(ValueError, match="invalid hash"):
-        tools.artifacts.update_profile(supported)
+        tools.artifacts.write_document("profile.md", supported)
     assert len(pages.scraped) == before
-
-
-@pytest.mark.parametrize("committed", [False, True])
-def test_transition_resume_uses_frozen_context(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
-) -> None:
-    from research_agent import lifecycle
-
-    directory, run, pages = oriented(tmp_path)
-    initial = (directory / "profile.md").read_text()
-    save = lifecycle.save_run
-
-    def interrupt(directory: Path, run: Run) -> None:
-        if committed:
-            save(directory, run)
-        raise OSError("transition interruption")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(lifecycle, "save_run", interrupt)
-        with pytest.raises(OSError, match="transition interruption"):
-            enter(directory, run, pages)
-    saved_start = (directory / RESEARCH_START).read_bytes()
-    (directory / "profile.md").write_text(profile(run.inputs.company_url, "Later edit"))
-    reopened = Run.model_validate(read_json(directory, "run.json"))
-    assert reopened.stage == ("research" if committed else "orientation")
-    model = ResearchModel(
-        [("finish_research", {"reason": "No useful public gaps remain"})]
-    )
-    fresh_pages = CompanyPages()
-    run_agent(
-        directory,
-        reopened,
-        model,
-        ResearchTools(directory, reopened.inputs, reopened.settings, fresh_pages),
-    )
-    assert reopened.stage == "research" and reopened.status == "complete"
-    assert reopened.model_calls == 6 and reopened.settings.max_model_calls == 17
-    assert initial == next(
-        json.loads(item["arguments"])["content"]
-        for item in model.requests[0]["input"]
-        if item.get("name") == "update_profile"
-    )
-    assert "Later edit" not in str(model.requests[0])
-    assert (directory / RESEARCH_START).read_bytes() == saved_start
-    assert not fresh_pages.scraped and not fresh_pages.mapped
 
 
 @pytest.mark.parametrize("turn", [0, 1, 2])
@@ -435,18 +240,18 @@ def test_research_reuses_successful_work_across_interruption(
 ) -> None:
     from research_agent import agent
 
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     steps = [
         ("read_page", {"url": "https://example.com/docs"}),
-        ("update_profile", {"content": profile("https://example.com/docs")}),
+        ("write_document", {"content": profile("https://example.com/docs")}),
         ("finish_research", {"reason": "Remaining questions need an interview"}),
     ]
     model = ResearchModel(steps)
     save = agent.save_json
 
     def interrupt(directory: Path, name: str, value: object) -> None:
-        if name == f"debug/research-turn-{turn:04d}.tool.json":
+        if name == f"debug/turn-{turn:04d}.tool.json":
             if saved_result:
                 save(directory, name, value)
             raise OSError("tool checkpoint interruption")
@@ -457,7 +262,7 @@ def test_research_reuses_successful_work_across_interruption(
         with pytest.raises(OSError, match="tool checkpoint interruption"):
             run_agent(directory, run, model, tools)
     assert run.status == "incomplete" and len(model.requests) == turn + 1
-    assert run.research_page_attempts == 1
+    assert run.research_page_attempts == 3
     reopened = Run.model_validate(read_json(directory, "run.json"))
     fresh_model, fresh_pages = ResearchModel(steps), CompanyPages()
     run_agent(
@@ -466,9 +271,9 @@ def test_research_reuses_successful_work_across_interruption(
         fresh_model,
         ResearchTools(directory, reopened.inputs, reopened.settings, fresh_pages),
     )
-    assert reopened.status == "complete" and reopened.model_calls == 8
+    assert reopened.status == "complete" and reopened.model_calls == 3
     assert len(fresh_model.requests) == 2 - turn
-    assert reopened.research_page_attempts == 1 and not fresh_pages.scraped
+    assert reopened.research_page_attempts == 3 and not fresh_pages.scraped
     assert (directory / "profile.md").read_text() == steps[1][1]["content"]
     assert (directory / "research/completion.json").is_file()
 
@@ -478,12 +283,12 @@ def test_failed_profile_save_replays_without_advancing(
 ) -> None:
     from research_agent import artifacts as tools_module
 
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     initial = (directory / "profile.md").read_bytes()
     steps = [
         (
-            "update_profile",
+            "write_document",
             {"content": profile(run.inputs.company_url, "New revision")},
         ),
         ("finish_research", {"reason": "Public evidence exhausted"}),
@@ -501,7 +306,7 @@ def test_failed_profile_save_replays_without_advancing(
         with pytest.raises(OSError, match="disk unavailable"):
             run_agent(directory, run, model, tools)
     assert (directory / "profile.md").read_bytes() == initial
-    assert not (directory / "debug/research-turn-0000.tool.json").exists()
+    assert not (directory / "debug/turn-0000.tool.json").exists()
     assert not (directory / "research/completion.json").exists()
     reopened = Run.model_validate(read_json(directory, "run.json"))
     fresh_model = ResearchModel(steps)
@@ -517,7 +322,7 @@ def test_failed_profile_save_replays_without_advancing(
 
 @pytest.mark.parametrize("limit", ["calls", "pages", "context"])
 def test_exhaustion_preserves_incomplete_research(tmp_path: Path, limit: str) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages, calls=1 if limit == "calls" else 12, budget=1)
     steps = [
         ("read_page", {"url": "https://example.com/docs"}),
@@ -543,7 +348,7 @@ def test_exhaustion_preserves_incomplete_research(tmp_path: Path, limit: str) ->
     reopened = Run.model_validate(read_json(directory, "run.json"))
     reopened.settings.max_model_calls = 20
     reopened.settings.max_input_bytes = 96000
-    reopened.research_page_budget = 3
+    reopened.research_page_budget = 5
     fresh_model = ResearchModel(steps)
     run_agent(
         directory,
@@ -551,235 +356,11 @@ def test_exhaustion_preserves_incomplete_research(tmp_path: Path, limit: str) ->
         fresh_model,
         ResearchTools(directory, reopened.inputs, reopened.settings, CompanyPages()),
     )
-    assert reopened.status == "complete" and reopened.research_page_attempts == 2
-
-
-def test_provider_failure_consumes_attempt_and_reuses_model_response(
-    tmp_path: Path,
-) -> None:
-    directory, run, pages = oriented(tmp_path)
-    tools = enter(directory, run, pages)
-    pages.fail_url = "https://example.com/docs"
-    steps = [
-        ("read_page", {"url": pages.fail_url}),
-        ("finish_research", {"reason": "Public evidence sufficient"}),
-    ]
-    with pytest.raises(RuntimeError, match="provider outage"):
-        run_agent(directory, run, ResearchModel(steps), tools)
-    assert run.research_page_attempts == 1 and run.status == "incomplete"
-    assert not (directory / "debug/research-turn-0000.tool.json").exists()
-    reopened = Run.model_validate(read_json(directory, "run.json"))
-    fresh_model = ResearchModel(steps)
-    run_agent(
-        directory,
-        reopened,
-        fresh_model,
-        ResearchTools(directory, reopened.inputs, reopened.settings, CompanyPages()),
-    )
-    assert len(fresh_model.requests) == 1 and reopened.model_calls == 7
-    assert reopened.research_page_attempts == 2 and reopened.status == "complete"
-
-
-def test_old_orientation_run_defaults_and_explicit_research_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from research_agent import main
-    from research_agent.storage import save_json
-
-    (tmp_path / "runs").mkdir()
-    directory, run, pages = oriented(tmp_path / "runs")
-    saved = read_json(directory, "run.json")
-    for key in (
-        "stage",
-        "research_page_budget",
-        "research_page_attempts",
-        "workflow_intent",
-    ):
-        saved.pop(key)
-    saved["settings"].pop("index_result_limit")
-    save_json(directory, "run.json", saved)
-    model = ResearchModel(
-        [("finish_research", {"reason": "No additional useful public evidence"})]
-    )
-    monkeypatch.setenv("OPENAI_API_KEY", "fake")
-    monkeypatch.setenv("FIRECRAWL_API_KEY", "fake")
-    monkeypatch.setattr(main, "OpenAIModel", lambda key, timeout: model)
-    monkeypatch.setattr(main, "FirecrawlPages", lambda key, settings: pages)
-    common = ["--run-id", run.run_id, "--data-dir", str(directory.parent.parent)]
-    assert main.main(["resume", *common]) == 0
-    assert not model.requests and not (directory / RESEARCH_START).exists()
-    assert (
-        main.main(
-            [
-                "research",
-                *common,
-                "--model-calls",
-                "3",
-                "--page-budget",
-                "2",
-                "--max-input-bytes",
-                "96000",
-                "--index-result-limit",
-                "5",
-            ]
-        )
-        == 0
-    )
-    assert len(model.requests) == 1
-    final = Run.model_validate(read_json(directory, "run.json"))
-    assert final.stage == "research" and final.settings.max_model_calls == 8
-    assert final.settings.index_result_limit == 5
-    output = capsys.readouterr().out
-    assert "Research complete" in output and "Model requests: 6" in output
-    assert main.main(["resume", *common]) == 0
-    assert len(model.requests) == 1
-
-
-def question(
-    qid: str, assessments: list[dict[str, object]] | None = None, **updates: object
-) -> dict[str, object]:
-    return {
-        "id": qid,
-        "question": f"What informs {qid}?",
-        "status": "open",
-        "priority_reason": "Material product gap",
-        "answer": None,
-        "answer_basis": None,
-        "source_assessments": assessments or [],
-        "closure_reason": None,
-        **updates,
-    }
-
-
-def test_questions_cross_question_learning_streaks_and_fresh_resume(
-    tmp_path: Path,
-) -> None:
-    from research_agent.models import QuestionIndex
-
-    directory, run, pages = oriented(tmp_path)
-    tools = enter(directory, run, pages)
-    ids = [
-        tools.sources.read_page(url)["source_id"]
-        for url in (
-            "https://example.com/docs",
-            "https://example.com/docs/install",
-            "https://help.example.com/guide",
-        )
-    ]
-    assert ids == ["S3", "S4", "S5"]
-    assessments = [{"source_id": sid, "useful": False} for sid in ids]
-    saved = tools.artifacts.update_questions(
-        QuestionIndex.model_validate(
-            {
-                "active_question_id": "Q1",
-                "questions": [question("Q1", assessments), question("Q2", assessments)],
-            }
-        )
-    )
-    assert saved["progress"] == {"Q1": 3, "Q2": 3}
-    assert tools.sources.read_page("https://example.com/docs")["source_id"] == "S3"
-    assert tools.sources.read_page("https://example.com/blocked")["recoverable"]
-    # Rereads and failures cannot create new assessments. Duplicate S5 adds no streak.
-    saved = tools.artifacts.update_questions(
-        QuestionIndex.model_validate(
-            {
-                "active_question_id": "Q1",
-                "questions": [
-                    question(
-                        "Q2",
-                        [{"source_id": "S3", "useful": True}],
-                        status="answered",
-                        answer="Inferred: linked workflow implies adoption constraint [S3].",
-                        answer_basis="inferred",
-                    ),
-                    question("Q1", [assessments[-1], assessments[-1]]),
-                ],
-            }
-        )
-    )
-    assert saved["progress"] == {"Q2": 0, "Q1": 3}
-    reopened = Run.model_validate(read_json(directory, "run.json"))
-    fresh = ResearchTools(
-        directory, reopened.inputs, reopened.settings, CompanyPages(), reopened
-    )
-    index = QuestionIndex.model_validate(read_json(directory, "questions.json"))
-    assert [q.id for q in index.questions] == ["Q2", "Q1"]
-    assert (
-        index.active_question_id == "Q1"
-        and index.questions[0].answer_basis == "inferred"
-    )
-    assert fresh.sources.read_page("https://example.com/docs")["source_id"] == "S3"
-    assert (
-        fresh.artifacts.validate_questions(index).questions[1].unproductive_pages == 3
-    )
-    with pytest.raises(ToolInputError, match="not saved evidence"):
-        fresh.artifacts.update_questions(
-            QuestionIndex.model_validate(
-                {
-                    "active_question_id": None,
-                    "questions": [
-                        *(q.model_dump() for q in index.questions),
-                        question("Q3", [{"source_id": "S99", "useful": False}]),
-                    ],
-                }
-            )
-        )
-    with pytest.raises(ToolInputError, match="Active question"):
-        fresh.artifacts.update_questions(
-            index.model_copy(update={"active_question_id": "Q2"})
-        )
-    with pytest.raises(ToolInputError, match="unique"):
-        fresh.artifacts.update_questions(
-            QuestionIndex.model_validate(
-                {
-                    "active_question_id": None,
-                    "questions": [question("Q1"), question("Q1")],
-                }
-            )
-        )
-
-
-def test_finish_validates_before_writes_and_completion_follows_artifacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from research_agent import artifacts as module
-    from research_agent.models import QuestionIndex
-
-    directory, run, pages = oriented(tmp_path)
-    tools = enter(directory, run, pages)
-    old = (directory / "profile.md").read_text()
-    index = QuestionIndex.model_validate(read_json(directory, "questions.json"))
-    with pytest.raises(ToolInputError, match="open questions"):
-        tools.artifacts.finish_research("Done", "Final [S1]", index)
-    assert (directory / "profile.md").read_text() == old
-    index.active_question_id = None
-    index.questions[0].status = "needs_interview"
-    index.questions[
-        0
-    ].closure_reason = "Unresolved through public research: public leads exhausted."
-    with pytest.raises(ToolInputError, match="not saved evidence"):
-        tools.artifacts.finish_research("Done", "Final [S99]", index)
-    save = module.save_json
-
-    def fail(directory: Path, name: str, value: object) -> None:
-        if name == "questions.json":
-            raise OSError("disk failure")
-        save(directory, name, value)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(module, "save_json", fail)
-        with pytest.raises(OSError):
-            tools.artifacts.finish_research("Done", "Final [S1]", index)
-    assert not (directory / "research/completion.json").exists()
-    tools.artifacts.finish_research("Done", "Final [S1]", index)
-    assert tools.artifacts.complete()
-    (directory / "profile.md").write_text("Damaged citation [S99]")
-    with pytest.raises(ToolInputError, match="not saved evidence"):
-        tools.artifacts.complete()
+    assert reopened.status == "complete" and reopened.research_page_attempts == 4
 
 
 def test_search_any_terms_ranking_phrase_and_full_url(tmp_path: Path) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     result = tools.sources.query_site_index("support install absent")
     assert result["total_matches"] == 3
@@ -817,68 +398,11 @@ def test_blocked_layout_without_heading_and_legitimate_mentions() -> None:
     )
 
 
-def test_omitted_questions_cannot_disappear_on_update_or_finish(tmp_path: Path) -> None:
-    from research_agent.models import QuestionIndex
-
-    directory, run, pages = oriented(tmp_path)
-    tools = enter(directory, run, pages)
-    before = (directory / "questions.json").read_bytes()
-    empty = QuestionIndex(active_question_id=None, questions=[])
-    for operation in (
-        lambda: tools.artifacts.update_questions(empty),
-        lambda: tools.artifacts.finish_research("Done", "Final [S1]", empty),
-    ):
-        with pytest.raises(ToolInputError, match="cannot be removed: Q1"):
-            operation()
-        assert (directory / "questions.json").read_bytes() == before
-        assert not (directory / "research/completion.json").exists()
-
-
-def test_explicit_merge_preserves_question_and_requires_target_resolution(
-    tmp_path: Path,
-) -> None:
-    from research_agent.models import QuestionIndex
-
-    directory, run, pages = oriented(tmp_path)
-    tools = enter(directory, run, pages)
-    index = QuestionIndex.model_validate(
-        {
-            "active_question_id": "Q2",
-            "questions": [
-                question(
-                    "Q1",
-                    status="merged",
-                    merged_into="Q2",
-                    closure_reason="Same adoption question",
-                ),
-                question("Q2"),
-            ],
-        }
-    )
-    tools.artifacts.update_questions(index)
-    fresh = ResearchTools(directory, run.inputs, run.settings, CompanyPages(), run)
-    saved = QuestionIndex.model_validate(read_json(directory, "questions.json"))
-    with pytest.raises(ToolInputError, match="open questions"):
-        fresh.artifacts.finish_research("Done", "Final [S1]", saved)
-    for target in ("Q1", "absent"):
-        bad = saved.model_copy(deep=True)
-        bad.questions[0].merged_into = target
-        with pytest.raises(ToolInputError, match="non-merged target"):
-            fresh.artifacts.update_questions(bad)
-    saved.active_question_id = None
-    saved.questions[1].status = "answered"
-    saved.questions[1].answer = "Documented adoption requirements [S1]."
-    saved.questions[1].answer_basis = "documented"
-    fresh.artifacts.finish_research("All questions accounted for", "Final [S1]", saved)
-    assert fresh.artifacts.complete()
-    assert read_json(directory, "questions.json")["questions"][0]["merged_into"] == "Q2"
-
-
 @pytest.mark.parametrize("offset", [3, 50])
 def test_index_out_of_range_reports_matches_without_reset(
     tmp_path: Path, offset: int
 ) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     before = list(pages.scraped)
     result = tools.sources.query_site_index("product api", offset=offset, limit=2)
@@ -902,7 +426,7 @@ def test_index_out_of_range_reports_matches_without_reset(
 
 
 def test_short_citation_markers_and_ordinary_brackets(tmp_path: Path) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     tools.sources.validate_citations("Supported [S1] and [S2].")
     with pytest.raises(ToolInputError, match="Citation S999 is not saved evidence"):
@@ -924,7 +448,7 @@ def test_dashboard_continuation_reopens_checkpoint_and_retains_history(
 ) -> None:
     from research_agent.storage import save_json
 
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages, calls=1)
     steps = [
         (
@@ -949,7 +473,7 @@ def test_dashboard_continuation_reopens_checkpoint_and_retains_history(
         run_agent(directory, run, model, tools)
     saved = Run.model_validate(read_json(directory, "run.json"))
     assert saved.status == "awaiting_continuation"
-    assert saved.model_calls == 6
+    assert saved.model_calls == 1
     assert saved.continuation is not None
     save_json(
         directory,
@@ -969,11 +493,14 @@ def test_dashboard_continuation_reopens_checkpoint_and_retains_history(
         ResearchTools(directory, saved.inputs, saved.settings, pages, saved),
     )
     assert saved.status == "complete"
-    assert saved.settings.max_model_calls == 8
-    assert saved.model_calls == 7
+    assert saved.settings.max_model_calls == 3
+    assert saved.model_calls == 2
     assert len(fresh.requests) == 1
     history = str(fresh.requests[0]["input"])
-    assert "Resolve Q1" in history and "Provisional product profile" in history
+    assert "Resolve Q1" in history and "Target campaign product: Widget" in history
+    assert (
+        "Provisional product profile" not in history
+    )  # Saved documents are not injected memory.
     assert "calls_remaining_including_this_response" in history
     assert "approved" in history
     # Reopening a completed checkpoint cannot consume the same approval twice.
@@ -984,7 +511,7 @@ def test_dashboard_continuation_reopens_checkpoint_and_retains_history(
         ResearchModel(steps),
         ResearchTools(directory, reopened.inputs, reopened.settings, pages, reopened),
     )
-    assert reopened.settings.max_model_calls == 8
+    assert reopened.settings.max_model_calls == 3
 
 
 def test_continuation_decline_preserves_progress(
@@ -992,7 +519,7 @@ def test_continuation_decline_preserves_progress(
 ) -> None:
     from research_agent.storage import save_json
 
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages, calls=1)
     model = ResearchModel(
         [
@@ -1026,7 +553,7 @@ def test_continuation_decline_preserves_progress(
     with pytest.raises(ValueError, match="declined"):
         run_agent(directory, run, model, tools)
     assert run.status == "awaiting_continuation"
-    assert run.settings.max_model_calls == 6
+    assert run.settings.max_model_calls == 1
     assert (directory / "profile.md").exists()
     assert not (directory / "research/completion.json").exists()
 
@@ -1036,7 +563,7 @@ def test_continuation_approval_wakes_running_agent(
 ) -> None:
     from research_agent.storage import save_json
 
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages, calls=1, budget=1)
     model = ResearchModel(
         [
@@ -1071,5 +598,5 @@ def test_continuation_approval_wakes_running_agent(
     monkeypatch.setattr("research_agent.lifecycle.time.sleep", approve)
     run_agent(directory, run, model, tools)
     assert run.status == "complete" and len(model.requests) == 2
-    assert run.settings.max_model_calls == 9 and run.research_page_budget == 3
+    assert run.settings.max_model_calls == 4 and run.research_page_budget == 5
     assert run.settings.max_input_bytes == 96000

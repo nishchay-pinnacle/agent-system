@@ -8,7 +8,7 @@ export function createChat({
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  let run = '', submitting = false, restorePosition = null;
+  let run = '', submitting = false, viewOnly = false, restorePosition = null;
   const expanded = new Set();
 
   function position() {
@@ -65,9 +65,14 @@ export function createChat({
       else expanded.delete(key);
       storage.setItem('research-expanded:' + selected, JSON.stringify([...expanded]));
     };
-    if (['update_profile', 'update_questions', 'finish_research'].includes(event.name)) {
+    const artifact = event.name === 'write_document'
+      ? (event.kind === 'Tool result' ? event.details?.artifact : null)
+      : event.name === 'finish_research' ? (event.details?.profile || event.details?.artifact || 'profile.md')
+      : event.name === 'update_profile' ? 'profile.md'
+      : event.name === 'update_questions' ? 'questions.json' : null;
+    if (artifact) {
       const button = el('button', 'Open updated artifact ↗');
-      button.onclick = () => openDocument(event.name === 'update_questions' ? 'questions.json' : 'profile.md').catch(showError);
+      button.onclick = () => openDocument(artifact).catch(showError);
       details.append(button);
     }
     place(details, event.time);
@@ -100,8 +105,9 @@ export function createChat({
   }
 
   function render(snapshot) {
-    $('message').disabled = !run;
-    $('send').disabled = !run || submitting;
+    viewOnly = snapshot.execution_compatible === false || (!!snapshot.run && snapshot.run.version !== 4);
+    $('message').disabled = !run || viewOnly;
+    $('send').disabled = !run || viewOnly || submitting;
     $('chat-empty').hidden = !!$('events').children.length;
     const saved = snapshot.run;
     if (!saved) {
@@ -112,9 +118,11 @@ export function createChat({
     $('resume').hidden = !!snapshot.active;
     $('stop').hidden = !snapshot.active;
     $('stop').disabled = !!snapshot.stopping;
-    $('resume').disabled = saved.version !== 3 || saved.continuation?.status === 'pending';
+    $('resume').disabled = viewOnly || saved.continuation?.status === 'pending';
     $('resume').textContent = saved.status === 'complete' ? 'Follow up' : 'Resume';
-    $('delivery').textContent = snapshot.active
+    $('delivery').textContent = viewOnly
+      ? (snapshot.compatibility_message || 'Historical run is view-only. Start a new product-research run.')
+      : snapshot.active
       ? (snapshot.stopping ? 'Stopping after the current call. Progress is saved.' : 'Queued messages reach the next model request, not the call in progress.')
       : saved.status === 'waiting' ? 'Reply to continue. Your answer is saved before execution resumes.'
       : saved.status === 'complete' ? 'Send your message, then choose Follow up to continue.'
@@ -131,7 +139,7 @@ export function createChat({
       node.firstChild.textContent = message.request === null ? 'You · queued' : 'You · included in request ' + message.request;
       $('chat-empty').hidden = true;
     }
-    renderContinuation(saved.continuation);
+    renderContinuation(viewOnly ? null : saved.continuation);
   }
 
   function update(snapshot, events, changed) {
@@ -155,7 +163,7 @@ export function createChat({
   $('message').oninput = () => storage.setItem('research-draft:' + run, $('message').value);
   $('composer').onsubmit = async event => {
     event.preventDefault();
-    if (!run || submitting) return;
+    if (!run || viewOnly || submitting) return;
     submitting = true;
     $('send').disabled = true;
     $('send').textContent = 'Sending…';
@@ -174,7 +182,7 @@ export function createChat({
       showError(error);
     } finally {
       submitting = false;
-      $('send').disabled = !run;
+      $('send').disabled = !run || viewOnly;
       $('send').textContent = 'Send ↑';
     }
   };

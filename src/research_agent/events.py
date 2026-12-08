@@ -139,7 +139,7 @@ class Activity:
             "Counting": "Logical requests across all resumes; includes failed/reserved calls, excludes SDK retries and cached reuse",
         }
         details["Stage"] = run.stage
-        if run.stage == "research":
+        if run.stage in {"research", "product_research"}:
             details["Research page attempts"] = (
                 f"{run.research_page_attempts} / {run.research_page_budget}"
             )

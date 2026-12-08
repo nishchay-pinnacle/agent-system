@@ -1,4 +1,4 @@
-"""Offline end-to-end orientation with real files and SQLite, fake providers."""
+"""Offline end-to-end product research with real files and SQLite, fake providers."""
 
 import json
 from pathlib import Path
@@ -65,34 +65,27 @@ class FakeModel:
         if completed < len(self.inputs.urls):
             name, arguments = "read_page", {"url": self.inputs.urls[completed]}
         elif completed == len(self.inputs.urls):
-            name = "update_profile"
+            name = "write_document"
             arguments = {
+                "path": "profile.md",
                 "content": "# Provisional product profile\nCompany claims exports require Pro. Pricing unknown.\n"
-                + "\n".join(f"[S{i + 1}]" for i, url in enumerate(self.inputs.urls))
+                + "\n".join(f"[S{i + 1}]" for i, url in enumerate(self.inputs.urls)),
             }
         elif completed == len(self.inputs.urls) + 1:
+            name, arguments = "build_site_index", {"site_url": self.inputs.site_url}
+        elif completed == len(self.inputs.urls) + 2:
             name, arguments = (
-                "update_questions",
+                "finish_research",
                 {
-                    "active_question_id": None,
-                    "questions": [
-                        {
-                            "id": "Q1",
-                            "question": "Where is the product available?",
-                            "status": "open",
-                            "priority_reason": "Adoption feasibility",
-                            "answer": None,
-                            "answer_basis": None,
-                            "source_assessments": [],
-                            "closure_reason": None,
-                        }
+                    "profile": "profile.md",
+                    "reason": "Sufficient product understanding for the interview",
+                    "unresolved_gaps": [
+                        "Regional availability needs client confirmation"
                     ],
                 },
             )
-        elif completed == len(self.inputs.urls) + 2:
-            name, arguments = "build_site_index", {"site_url": self.inputs.site_url}
         else:
-            pytest.fail("Agent continued beyond orientation")
+            pytest.fail("Agent continued beyond explicit completion")
         return {
             "status": "incomplete" if self.incomplete else "completed",
             "output": [
@@ -138,7 +131,9 @@ def execute(directory: Path, run: Run, model: FakeModel, pages: FakePages) -> No
 
 
 @pytest.mark.parametrize("identical", [False, True])
-def test_orientation_saves_artifacts_and_stops(tmp_path: Path, identical: bool) -> None:
+def test_product_research_saves_artifacts_and_stops(
+    tmp_path: Path, identical: bool
+) -> None:
     directory, run, model, pages = setup_run(tmp_path, identical=identical)
     execute(directory, run, model, pages)
     assert run.status == "complete"
@@ -152,13 +147,13 @@ def test_orientation_saves_artifacts_and_stops(tmp_path: Path, identical: bool) 
     assert (
         "entries"
         not in read_json(
-            directory, f"debug/turn-{len(run.inputs.urls) + 2:04d}.tool.json"
+            directory, f"debug/turn-{len(run.inputs.urls) + 1:04d}.tool.json"
         )["items"][0]["output"]
     )
     for url in run.inputs.urls:
         assert (directory / f"sources/{source_id(url)}.capture.json").exists()
         assert (directory / f"sources/{source_id(url)}.md").exists()
-    assert "name: orientation" in model.requests[0]["instructions"]
+    assert "name: product-research" in model.requests[0]["instructions"]
     assert "Target campaign product: Widget" in model.requests[0]["input"][0]["content"]
     assert "# Example" in str(model.requests[1]["input"])
     assert model.requests[0]["model"] == "explicit-test-model"
@@ -171,26 +166,6 @@ def test_orientation_saves_artifacts_and_stops(tmp_path: Path, identical: bool) 
     )
 
 
-def test_failed_page_is_incomplete_then_resume_reuses_first_page(
-    tmp_path: Path,
-) -> None:
-    directory, run, model, pages = setup_run(tmp_path)
-    pages.fail_url = run.inputs.product_url
-    with pytest.raises(ValueError, match="unusable"):
-        execute(directory, run, model, pages)
-    assert read_json(directory, "run.json")["status"] == "incomplete"
-    assert not (directory / "profile.md").exists()
-    assert list((directory / "sources").glob("*.failed-*.json"))
-    reopened = Run.model_validate(read_json(directory, "run.json"))
-    fresh_model, fresh_pages = FakeModel(run.inputs), FakePages()
-    execute(directory, reopened, fresh_model, fresh_pages)
-    assert fresh_pages.scraped == [run.inputs.product_url]
-    assert (
-        len(fresh_model.requests) == 3
-    )  # cached failed tool request is not regenerated
-    assert reopened.status == "complete"
-
-
 def test_failed_map_keeps_profile_and_resumes_without_model(tmp_path: Path) -> None:
     directory, run, model, pages = setup_run(tmp_path)
     pages.fail_map = True
@@ -201,7 +176,7 @@ def test_failed_map_keeps_profile_and_resumes_without_model(tmp_path: Path) -> N
     reopened = Run.model_validate(read_json(directory, "run.json"))
     fresh_model, fresh_pages = FakeModel(run.inputs), FakePages()
     execute(directory, reopened, fresh_model, fresh_pages)
-    assert not fresh_model.requests and not fresh_pages.scraped
+    assert len(fresh_model.requests) == 1 and not fresh_pages.scraped
     assert fresh_pages.mapped == [run.inputs.site_url]
 
 
@@ -272,14 +247,13 @@ def test_saved_capture_reused_after_cleaning_interruption(tmp_path: Path) -> Non
 def test_tool_scope_arguments_and_paths(tmp_path: Path) -> None:
     directory, run, _, pages = setup_run(tmp_path)
     tools = ResearchTools(directory, run.inputs, run.settings, pages)
-    with pytest.raises(ValueError, match="supplied"):
-        tools.sources.read_page("https://example.com/extra")
     with pytest.raises(ValueError):
         tools.execute(
             "read_page", '{"url":"https://example.com/", "destination":"../outside"}'
         )
-    with pytest.raises(ValueError):
-        tools.artifacts.update_profile("premature profile")
+    tools.artifacts.write_document(
+        "profile.md", "Provisional understanding; evidence not yet retrieved."
+    )
     with pytest.raises(ValueError):
         run_directory(tmp_path, "../escape")
     with pytest.raises(ValueError):
@@ -308,10 +282,10 @@ def test_unusable_captures_never_become_evidence(
         f"sources/{source_id(run.inputs.company_url)}.capture.json",
         capture.model_dump(),
     )
-    with pytest.raises(ValueError, match="unusable"):
-        ResearchTools(directory, run.inputs, run.settings, pages).sources.read_page(
-            run.inputs.company_url
-        )
+    result = ResearchTools(
+        directory, run.inputs, run.settings, pages
+    ).sources.read_page(run.inputs.company_url)
+    assert result["recoverable"] and "source" not in result
     assert not (
         directory / f"sources/{source_id(run.inputs.company_url)}.json"
     ).exists()
@@ -326,7 +300,7 @@ def test_index_saved_before_checkpoint_is_not_remapped(
     original_save = agent.save_json
 
     def interrupted_save(directory: Path, name: str, value: object) -> None:
-        if name == "debug/turn-0004.tool.json":
+        if name == "debug/turn-0003.tool.json":
             raise OSError("Simulated interruption after successful map")
         original_save(directory, name, value)
 
@@ -340,7 +314,9 @@ def test_index_saved_before_checkpoint_is_not_remapped(
     execute(directory, reopened, fresh_model, fresh_pages)
     assert reopened.status == "complete"
     assert (
-        not fresh_pages.mapped and not fresh_pages.scraped and not fresh_model.requests
+        not fresh_pages.mapped
+        and not fresh_pages.scraped
+        and len(fresh_model.requests) == 1
     )
 
 
@@ -389,12 +365,13 @@ def test_sdk_output_with_null_optionals_replays_after_resume(tmp_path: Path) -> 
 
     directory, run, _, pages = setup_run(tmp_path)
     model = SDKModel(run.inputs)
-    pages.fail_url = run.inputs.company_url
-    with pytest.raises(ValueError, match="unusable"):
+    run.settings.max_model_calls = 1
+    with pytest.raises(ValueError, match="limit exhausted"):
         execute(directory, run, model, pages)
     saved = read_json(directory, "debug/turn-0000.response.json")
     assert saved["items"][0]["namespace"] is None
     reopened = Run.model_validate(read_json(directory, "run.json"))
+    reopened.settings.max_model_calls = 6
     fresh_model = SDKModel(run.inputs)
     execute(directory, reopened, fresh_model, FakePages())
     assert reopened.status == "complete"
@@ -406,70 +383,6 @@ def test_sdk_output_with_null_optionals_replays_after_resume(tmp_path: Path) -> 
     assert "namespace" not in replay
     assert replay["call_id"] == "call-0"
     assert read_json(directory, "debug/turn-0000.response.json") == saved
-
-
-@pytest.mark.parametrize("budget", [3, 6, 7])
-def test_rejected_profile_can_be_corrected_after_resume(
-    tmp_path: Path, budget: int
-) -> None:
-    directory, run, _, pages = setup_run(tmp_path, max_model_calls=budget)
-
-    class CorrectingModel(FakeModel):
-        def generate(self, request: dict[str, JsonValue]) -> dict[str, JsonValue]:
-            items = request["input"]
-            assert isinstance(items, list)
-            rejected = [
-                item
-                for item in items
-                if isinstance(item, dict) and item.get("call_id") == "bad-profile"
-            ]
-            if rejected:
-                error = json.loads(rejected[-1]["output"])
-                assert "Profile must reference every starting source" in error["error"]
-                request = {
-                    **request,
-                    "input": [item for item in items if item not in rejected],
-                }
-            response = super().generate(request)
-            call = response["output"][0]
-            if call["name"] == "update_profile" and not rejected:
-                call["call_id"] = "bad-profile"
-                call["arguments"] = '{"content":"Profile without citations"}'
-            return response
-
-    model = CorrectingModel(run.inputs)
-    if budget == 7:
-        from research_agent.artifacts import ResearchArtifacts
-
-        class LegacyArtifacts(ResearchArtifacts):
-            def update_profile(self, content: str) -> dict[str, JsonValue]:
-                raise ValueError("Legacy citation rejection")
-
-        legacy_tools = ResearchTools(directory, run.inputs, run.settings, pages)
-        legacy_tools.artifacts = LegacyArtifacts(legacy_tools.sources)
-        with pytest.raises(ValueError, match="Legacy citation rejection"):
-            run_agent(
-                directory,
-                run,
-                model,
-                legacy_tools,
-            )
-        assert not (directory / "debug/turn-0002.tool.json").exists()
-        run = Run.model_validate(read_json(directory, "run.json"))
-        model, pages = CorrectingModel(run.inputs), FakePages()
-    if budget == 3:
-        with pytest.raises(ValueError, match="limit exhausted"):
-            execute(directory, run, model, pages)
-        assert not (directory / "context").exists()
-        assert not (directory / "profile.md").exists()
-        run = Run.model_validate(read_json(directory, "run.json"))
-        run.settings.max_model_calls = 6
-        model, pages = CorrectingModel(run.inputs), FakePages()
-    execute(directory, run, model, pages)
-    assert run.status == "complete" and run.model_calls == 6
-    assert (directory / "profile.md").read_text().count("[S") == 2
-    if budget in {3, 7}:
-        assert len(model.requests) == 3 and not pages.scraped
 
 
 @pytest.mark.parametrize(

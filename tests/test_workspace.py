@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import pytest
-from test_orientation import FakeModel, execute, setup_run
-from test_research import ResearchModel, enter, oriented
+from test_research import ResearchModel, enter, prepared_run
+from test_runtime import FakeModel, execute, setup_run
 
 from research_agent.agent import run_agent
 from research_agent.conversation import Message, messages, submit
@@ -58,6 +58,12 @@ def test_progress_wait_and_fresh_resume(tmp_path: Path) -> None:
                     "status": "completed",
                     "output": [
                         {
+                            "type": "function_call",
+                            "name": "list_documents",
+                            "arguments": "{}",
+                            "call_id": "progress",
+                        },
+                        {
                             "type": "message",
                             "id": "msg_fake",
                             "status": "completed",
@@ -69,7 +75,7 @@ def test_progress_wait_and_fresh_resume(tmp_path: Path) -> None:
                                     "text": "Investigating",
                                 }
                             ],
-                        }
+                        },
                     ],
                 }
             if len(self.requests) == 1:
@@ -106,7 +112,7 @@ def test_progress_wait_and_fresh_resume(tmp_path: Path) -> None:
 def test_completed_followup_answer_then_research_preserves_outputs(
     tmp_path: Path,
 ) -> None:
-    directory, run, pages = oriented(tmp_path)
+    directory, run, pages = prepared_run(tmp_path)
     tools = enter(directory, run, pages)
     run_agent(
         directory, run, ResearchModel([("finish_research", {"reason": "Done"})]), tools
@@ -152,9 +158,10 @@ def test_completed_followup_answer_then_research_preserves_outputs(
     model = ResearchModel(
         [
             ("finish_research", {"reason": "Done"}),
+            ("write_document", {"content": "# Updated [S1]"}),
             (
                 "finish_research",
-                {"reason": "Follow-up done", "profile": "# Updated [S1]"},
+                {"reason": "Follow-up done"},
             ),
         ]
     )
@@ -167,6 +174,11 @@ def test_completed_followup_answer_then_research_preserves_outputs(
     ]
     assert any((directory / name).read_bytes() == old for name in versions)
     assert "content" not in state(directory, bodies=False)["sources"][0]
+    assert any(
+        path.read_bytes() == completion
+        for path in (directory / "versions/research_completion.json").iterdir()
+    )
+    assert read_json(directory, "research/completion.json")["interaction"] == 2
 
 
 def test_stop_after_inflight_call_and_resume(tmp_path: Path) -> None:
@@ -245,6 +257,18 @@ def test_http_messages_documents_and_local_access_without_binding(
         for name in artifact_names(directory)
         if name.startswith("versions/profile.md/")
     )
+    from urllib.parse import quote
+
+    from research_agent.storage import version_directory
+
+    nested = "artifacts/customer/interview.md"
+    write_text(directory, nested, "# Earlier interview [S1]")
+    write_text(directory, nested, "# Current interview [S1]")
+    prior_nested = next(
+        name
+        for name in artifact_names(directory)
+        if name.startswith(version_directory(nested) + "/")
+    )
     handler_type = handler(tmp_path, run.run_id)
 
     class Connection:
@@ -287,6 +311,15 @@ def test_http_messages_documents_and_local_access_without_binding(
         result = request("/api/state").split(b"\r\n\r\n", 1)[1]
         snapshot = json.loads(result)
         assert snapshot["messages"][0]["request"] is None
+        assert snapshot["execution_compatible"] is True
+        assert nested in snapshot["artifacts"] and prior_nested in snapshot["artifacts"]
+        nested_body = json.loads(
+            request("/api/document?name=" + quote(prior_nested, safe="")).split(
+                b"\r\n\r\n", 1
+            )[1]
+        )
+        assert nested_body["content"] == "# Earlier interview [S1]"
+        assert "<h1>Earlier interview [S1]</h1>" in nested_body["html"]
         assert "content" not in snapshot["sources"][0]
         previous = json.loads(
             request("/api/document?name=" + prior_profile).split(b"\r\n\r\n", 1)[1]
@@ -301,25 +334,20 @@ def test_http_messages_documents_and_local_access_without_binding(
         assert b"HTTP/1.0 400 " in request("/api/document?name=" + source)
 
 
-@pytest.mark.parametrize("handoff", [False, True])
+@pytest.mark.parametrize("after_work", [False, True])
 @pytest.mark.parametrize("boundary", ["return", "retirement"])
 def test_reply_at_waiting_exit_reaches_next_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handoff: bool, boundary: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_work: bool, boundary: str
 ) -> None:
     """Exercise real checkpoints on both sides of the worker's final inbox check."""
     import threading
 
     from research_agent import workspace
-    from research_agent.models import WorkflowIntent
 
     directory, run, _, pages = setup_run(tmp_path)
-    if handoff:
-        run.workflow_intent = WorkflowIntent(
-            full_workflow=True, model_calls=30, page_budget=20, index_result_limit=20
-        )
     save_run(directory, run)
     waiting, release, delivered, finished = (threading.Event() for _ in range(4))
-    baseline_calls = 5 if handoff else 0
+    baseline_calls = 3 if after_work else 0
 
     class Talking(FakeModel):
         def generate(self, request):
@@ -390,9 +418,7 @@ def test_reply_at_waiting_exit_reaches_next_request(
     assert len(messages(directory)) == 1
     assert messages(directory)[0]["request"] == baseline_calls + 2
     assert len(model.requests) == baseline_calls + 2
-    assert read_json(directory, "run.json")["stage"] == (
-        "research" if handoff else "orientation"
-    )
+    assert read_json(directory, "run.json")["stage"] == "product_research"
 
 
 @pytest.mark.parametrize("status", ["stopped", "complete", "incomplete"])

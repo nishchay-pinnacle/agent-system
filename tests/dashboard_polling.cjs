@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { createDOM, createStorage } = require('./frontend_dom.cjs');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const state = company => ({ run: { inputs: { company, product: 'Test' }, status: 'incomplete', settings: {} } });
+const state = company => ({ run: { version: 4, stage: 'product_research', research_page_attempts: 2, research_page_budget: 20, inputs: { company, product: 'Test' }, status: 'incomplete', settings: {} } });
 (async () => {
   const { createDashboard } = await import('../src/research_agent/static/dashboard.js');
   const { document, nodes } = createDOM();
@@ -38,6 +38,8 @@ const state = company => ({ run: { inputs: { company, product: 'Test' }, status:
   assert.equal(nodes.events.children[0], firstEntry, 'polling must retain expanded DOM entries');
   assert.equal(firstEntry.open, true);
   assert.equal(nodes.title.textContent, 'Q2');
+  assert.ok(nodes.metrics.textContent.startsWith('Product research ·'));
+  assert.ok(nodes.metrics.textContent.includes('Pages 2/20'));
   timers.shift()(); await respond('/api/runs', { runs: ['A', 'B'] });
   app.selectRun('B'); app.selectRun('A');
   assert.equal(pending.length, 1, 'selection must not start an overlapping poll');

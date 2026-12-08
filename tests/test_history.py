@@ -4,27 +4,35 @@ import json
 from pathlib import Path
 
 import pytest
-from test_orientation import FakeModel, FakePages, execute, setup_run
+from test_runtime import FakeModel, FakePages, execute, setup_run
 
 from research_agent.models import Run
 from research_agent.storage import read_json
 
 
-def test_orientation_retains_source_profile_and_question_exchanges_on_resume(
+def test_research_retains_source_profile_and_index_exchanges_on_resume(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     directory, run, model, pages = setup_run(tmp_path, max_model_calls=4)
     with pytest.raises(ValueError, match="limit exhausted"):
         execute(directory, run, model, pages)
     reopened = Run.model_validate(read_json(directory, "run.json"))
     reopened.settings.max_model_calls = 5
+    frozen = (directory / "system.md").read_text()
+
+    def unavailable_package(*args):
+        pytest.fail("Resume must use frozen instructions, not reload the package")
+
+    monkeypatch.setattr("research_agent.lifecycle.files", unavailable_package)
     fresh_model, fresh_pages = FakeModel(run.inputs), FakePages()
     execute(directory, reopened, fresh_model, fresh_pages)
+    assert fresh_model.requests[0]["instructions"] == frozen
     items = fresh_model.requests[0]["input"]
     assert len(items) == 14  # Nine original items plus five retained budget messages.
     assert "# Example" in str(items)
     assert "Provisional product profile" in str(items)
-    assert "Where is the product available?" in str(items)
+    assert "build_site_index" in str(items)
     assert not fresh_pages.scraped
     assert not (directory / "context").exists()
 

@@ -1,7 +1,7 @@
 """Durable operator inbox; independent of the runtime's single-writer lock."""
 
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterator
 
@@ -41,7 +41,13 @@ def submit(directory: Path, message: Message) -> None:
 
 
 def messages(directory: Path) -> list[dict[str, JsonValue]]:
-    with database(directory) as connection:
+    path = local_path(directory, "conversation/inbox.sqlite")
+    if not path.exists():
+        return []
+    # Viewing historical runs must not create or rewrite conversation storage.
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as connection:
         return [
             dict(zip(("id", "text", "time", "request"), row))
             for row in connection.execute(

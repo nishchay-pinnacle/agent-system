@@ -1,4 +1,4 @@
-"""Start, research, or resume one company run: python -m research_agent.main --help."""
+"""Start or resume one product-research run: python -m research_agent.main --help."""
 
 import os
 from pathlib import Path
@@ -11,14 +11,11 @@ from research_agent.agent import run_agent
 from research_agent.cli import configure_logging, parser
 from research_agent.events import Activity
 from research_agent.lifecycle import (
-    activate_research,
-    begin_research,
     initialize_prompts,
 )
-from research_agent.models import Inputs, Run, Settings, WorkflowIntent
+from research_agent.models import Inputs, Run, Settings
 from research_agent.providers import FirecrawlPages, OpenAIModel
 from research_agent.storage import (
-    RESEARCH_START,
     local_path,
     read_json,
     run_directory,
@@ -60,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     display = Activity(present=terminal_event)
     directory: Path | None = None
     summary_ready = False
-    stage = "Orientation"
+    stage = "Product research"
     try:
         root = (
             args.data_dir or Path(os.environ.get("RESEARCH_DATA_DIR", "data"))
@@ -81,13 +78,15 @@ def main(argv: list[str] | None = None) -> int:
                     instructions=args.instructions,
                 ),
                 settings=environment_settings(),
-                workflow_intent=WorkflowIntent(
-                    full_workflow=not args.orientation_only,
-                    model_calls=args.model_calls,
-                    page_budget=args.page_budget,
-                    max_input_bytes=args.max_input_bytes,
-                    index_result_limit=args.index_result_limit,
-                ),
+                research_page_budget=args.page_budget,
+            )
+            updates = {"index_result_limit": args.index_result_limit}
+            if args.model_calls is not None:
+                updates["max_model_calls"] = args.model_calls
+            if args.max_input_bytes is not None:
+                updates["max_input_bytes"] = args.max_input_bytes
+            run.settings = Settings.model_validate(
+                {**run.settings.model_dump(), **updates}
             )
             directory = run_directory(root, run.run_id)
             directory.mkdir(parents=True, exist_ok=False)
@@ -96,31 +95,19 @@ def main(argv: list[str] | None = None) -> int:
         else:
             directory = run_directory(root, args.run_id)
         with run_lock(directory):
-            local_path(directory, "conversation/stop").unlink(missing_ok=True)
             saved = read_json(directory, "run.json")
-            if saved.get("version") != 3:
+            if saved.get("version") != 4 or saved.get("stage") != "product_research":
                 raise ValueError(
-                    "Legacy runs are viewable in dashboard but cannot resume under new schemas. Start a new run; existing data is preserved."
+                    "Historical runs are view-only in the dashboard and cannot execute the new workflow. Start a new run; existing data is preserved."
                 )
             run = Run.model_validate(saved)
-            if run.version != 3 or run.run_id != directory.name:
+            if run.version != 4 or run.run_id != directory.name:
                 raise ValueError(
                     "Unsupported run format or mismatched ID; legacy runs are not migrated"
                 )
-            stage = run.stage.capitalize()
-            if (
-                args.action == "resume"
-                and local_path(directory, RESEARCH_START).exists()
-            ):
-                stage = "Research"
-                activate_research(directory, run)
-            stage = run.stage.capitalize()
+            local_path(directory, "conversation/stop").unlink(missing_ok=True)
             if args.action == "resume":
                 if args.page_budget is not None:
-                    if run.stage != "research":
-                        raise ValueError(
-                            "--page-budget applies only to active research"
-                        )
                     updated = Run.model_validate(
                         {**run.model_dump(), "research_page_budget": args.page_budget}
                     )
@@ -151,19 +138,6 @@ def main(argv: list[str] | None = None) -> int:
                 FirecrawlPages(firecrawl_key, run.settings),
                 run,
             )
-            if args.action == "research":
-                stage = "Research"
-                # Prepare the durable context before selecting the research stage.
-                begin_research(
-                    directory,
-                    run,
-                    tools,
-                    model_calls=args.model_calls,
-                    page_budget=args.page_budget,
-                    max_input_bytes=args.max_input_bytes,
-                    index_result_limit=args.index_result_limit,
-                )
-                stage = "Research"
             display = Activity(directory, present=terminal_event)
             summary_ready = True
             display.event(
@@ -183,31 +157,6 @@ def main(argv: list[str] | None = None) -> int:
                 tools,
                 display,
             )
-            intent = run.workflow_intent
-            if (
-                run.stage == "orientation"
-                and intent is not None
-                and intent.full_workflow
-                and run.status == "complete"
-            ):
-                # run_agent returned successfully and validated orientation artifacts.
-                # Keep this handoff inside the same run lock; begin_research persists
-                # the snapshot before activation and reuses a prepared transition.
-                stage = "Research"
-                display.event(
-                    "Workflow", "Orientation complete — continuing to research"
-                )
-                begin_research(
-                    directory,
-                    run,
-                    tools,
-                    model_calls=intent.model_calls,
-                    page_budget=intent.page_budget,
-                    max_input_bytes=intent.max_input_bytes,
-                    index_result_limit=intent.index_result_limit,
-                )
-                display.skill("research", "Loaded")
-                run_agent(directory, run, model, tools, display)
             if run.status != "complete":
                 display.event("Paused", run.status)
                 display.summary(directory, run.status)
@@ -217,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{stage} complete",
                 {
                     name: str(directory.resolve() / name)
-                    for name in ("profile.md", "sources", "site_index.json")
+                    for name in ("profile.md", "artifacts", "sources")
                 },
             )
             display.summary(directory, "Complete")

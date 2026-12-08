@@ -1,4 +1,4 @@
-"""Stage-scoped research tools and the Firecrawl boundary."""
+"""Public HTML retrieval, caching, discovery, and source integrity."""
 
 import hashlib
 import re
@@ -6,7 +6,7 @@ import shlex
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
@@ -134,7 +134,7 @@ class Sources:
 
     @property
     def stage(self) -> str:
-        return self.run.stage if self.run is not None else "orientation"
+        return self.run.stage if self.run is not None else "product_research"
 
     def validate_source(self, url: str) -> bool:
         sid = source_id(url)
@@ -183,64 +183,11 @@ class Sources:
             references.append(f"sources/{path.stem}.md")
         return references
 
-    def pages_read(self) -> bool:
-        # Validate every present source, even when another starting page is missing.
-        return all([self.validate_source(url) for url in self.inputs.urls])
-
-    def company_url(self, url: str) -> bool:
-        root = (urlsplit(self.inputs.company_url).hostname or "").removeprefix("www.")
-        host = urlsplit(url).hostname or ""
-        return host == root or host.endswith("." + root)
-
     def authorize_url(self, url: str) -> None:
-        public_url(url)
-        if url in self.inputs.urls:
-            return
-        if self.stage == "orientation":
-            raise ToolInputError(
-                "Orientation may read only the supplied starting pages"
-            )
-        company = self.company_url(url)
-        if company:
-            self.saved_index()
-            entries = read_json(self.directory, "site_index.json")["entries"]
-            if isinstance(entries, list) and any(
-                isinstance(entry, dict) and public_url(str(entry["url"])) == url
-                for entry in entries
-            ):
-                return
-        for reference in self.saved_sources():
-            metadata = read_json(
-                self.directory, reference.removesuffix(".md") + ".json"
-            )
-            origin = str(metadata["requested_url"])
-            # External resources must be linked from company evidence, not another external page.
-            if not company and not (
-                self.company_url(origin) or origin in self.inputs.urls
-            ):
-                continue
-            base = str(metadata.get("final_url") or origin)
-            links = markdown_links(local_path(self.directory, reference).read_text())
-            cleaning = metadata.get("cleaning")
-            details = cleaning.get("details") if isinstance(cleaning, dict) else None
-            if isinstance(details, dict):
-                discovery = details.get("discovery")
-                if isinstance(discovery, list):
-                    links.extend(
-                        str(link["url"])
-                        for link in discovery
-                        if isinstance(link, dict) and isinstance(link.get("url"), str)
-                    )
-            for link in links:
-                try:
-                    target = public_url(urljoin(base, link))
-                except ValueError:
-                    continue
-                if target == url:
-                    return
-        raise ToolInputError(
-            "URL is outside the saved index/company-evidence link scope; choose an indexed company page or an explicitly linked resource"
-        )
+        try:
+            public_url(url)
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
 
     def saved_index(self) -> dict[str, JsonValue]:
         saved = read_json(self.directory, "site_index.json")
@@ -257,16 +204,15 @@ class Sources:
         return summary
 
     def validate_artifacts(self) -> bool:
-        ready = self.pages_read()
         self.saved_sources()
         if local_path(self.directory, "site_index.json").exists():
             self.saved_index()
-        return ready
+        return True
 
     def read_page(self, url: str) -> dict[str, JsonValue]:
-        url = public_url(url)
         self.authorize_url(url)
-        if self.stage == "research" and unsupported_page(url):
+        url = public_url(url)
+        if unsupported_page(url):
             return {
                 "url": url,
                 "error": "Unsupported format; research reads HTML pages only",
@@ -282,7 +228,7 @@ class Sources:
                     read_json(self.directory, capture_name)
                 )
             else:
-                if self.run is not None and self.run.stage == "research":
+                if self.run is not None:
                     if self.run.research_page_attempts >= self.run.research_page_budget:
                         raise RuntimeError(
                             "Research page budget exhausted; research incomplete. Resume with an explicit higher --page-budget"
@@ -290,16 +236,21 @@ class Sources:
                     self.run.research_page_attempts += 1
                     save_run(self.directory, self.run)
                 record_firecrawl_call(self.directory, "scrape")
-                capture = self.pages.scrape(url)
+                try:
+                    capture = self.pages.scrape(url)
+                except (RuntimeError, ValueError, OSError):
+                    # Provider bodies may contain credentials; retain only a safe failure.
+                    capture = Capture(
+                        error="Retrieval failed; try another public HTML URL or retry later"
+                    )
                 # Original representations persist before cleaning or validation.
                 save_json(self.directory, capture_name, capture.model_dump(mode="json"))
             problem = evidence_problem(capture)
-            if self.stage == "research":
+            try:
                 final = public_url(capture.final_url or url)
-                try:
-                    self.authorize_url(final)
-                except ToolInputError as exc:
-                    problem = str(exc)
+            except ValueError:
+                problem = "Redirect target is not a permitted public URL"
+            else:
                 if unsupported_page(final) or (
                     capture.content_type
                     and capture.content_type.split(";")[0].strip().lower()
@@ -337,21 +288,18 @@ class Sources:
                 if not usable(cleaned):
                     problem = "No usable cleaned evidence"
             if problem:
-                # Keep failed attempts, but allow a fresh retrieval on explicit resume.
+                # Keep failed attempts, but allow a fresh retrieval on a later read_page.
                 attempt = f"sources/{sid}.failed-{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}.json"
                 local_path(self.directory, capture_name).replace(
                     local_path(self.directory, attempt)
                 )
-                if self.stage == "research":
-                    return {
-                        "url": url,
-                        "error": problem,
-                        "recoverable": True,
-                        "capture": attempt,
-                    }
-                raise ValueError(
-                    f"Starting page {sid} unusable: {problem}; original capture saved"
-                )
+                return {
+                    "url": url,
+                    "error": problem,
+                    "recoverable": True,
+                    "capture": attempt,
+                    "action": "Try another public HTML URL, or retry this URL later. Failed fetches consume page attempts.",
+                }
             write_text(self.directory, reference, cleaned)
             save_json(
                 self.directory,
@@ -471,6 +419,10 @@ class Sources:
             terms = [term.casefold() for term in shlex.split(query)]
         except ValueError as exc:
             raise ToolInputError("Unclosed quote in index query") from exc
+        if not local_path(self.directory, "site_index.json").exists():
+            raise ToolInputError(
+                "No site index saved. Use build_site_index with the company root, or read a public HTML URL directly."
+            )
         self.saved_index()
         raw = read_json(self.directory, "site_index.json")["entries"]
         if not isinstance(raw, list):
@@ -527,16 +479,9 @@ class Sources:
         return result
 
     def build_site_index(self, site_url: str) -> dict[str, JsonValue]:
+        self.authorize_url(site_url)
         if public_url(site_url) != self.inputs.site_url:
             raise ToolInputError("Map the company site's root URL")
-        if (
-            not self.pages_read()
-            or not local_path(self.directory, "profile.md").exists()
-            or not local_path(self.directory, "questions.json").exists()
-        ):
-            raise ToolInputError(
-                "Read starting pages and save the profile and questions before mapping"
-            )
         if local_path(self.directory, "site_index.json").exists():
             return self.saved_index()
         record_firecrawl_call(self.directory, "map")

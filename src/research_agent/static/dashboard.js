@@ -65,12 +65,12 @@ export function createDashboard({
     $('scope').title = run;
     $('status').textContent = snapshot.active
       ? (snapshot.stopping ? 'Stopping…' : 'Running')
-      : statusLabel(saved.status);
+      : statusLabel(saved.status) + (saved.version !== 4 || snapshot.execution_compatible === false ? ' · View-only' : '');
     const usage = (snapshot.calls || []).filter(Boolean);
-    const pages = saved.stage === 'research'
+    const pages = ['research', 'product_research'].includes(saved.stage)
       ? ` · Pages ${saved.research_page_attempts}/${saved.research_page_budget}` : '';
     const tokens = usage.reduce((total, call) => total + (call.input_tokens || 0) + (call.output_tokens || 0), 0);
-    $('metrics').textContent = `${saved.stage} · Calls ${saved.model_calls}/${saved.settings?.max_model_calls}${pages} · ${tokens.toLocaleString()} reported tokens`;
+    $('metrics').textContent = `${saved.stage === 'product_research' ? 'Product research' : saved.stage} · Calls ${saved.model_calls}/${saved.settings?.max_model_calls}${pages} · ${tokens.toLocaleString()} reported tokens`;
   }
 
   function selectView(selected) {

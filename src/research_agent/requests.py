@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-from research_agent.models import ResearchStart, Run
+from research_agent.models import Run
 from research_agent.storage import JSON_OBJECT, local_path, read_json
 from research_agent.tools import tool_models
 
@@ -30,7 +30,7 @@ def tool_schema(model: type[BaseModel]) -> dict[str, JsonValue]:
     return schema
 
 
-def definitions(stage: str = "orientation") -> list[dict[str, JsonValue]]:
+def definitions(stage: str = "product_research") -> list[dict[str, JsonValue]]:
     return [
         {
             "type": "function",
@@ -38,12 +38,13 @@ def definitions(stage: str = "orientation") -> list[dict[str, JsonValue]]:
             "description": {
                 "wait_for_operator": "Ask the operator a question and pause until a new operator message arrives. Also use when a conversational answer is complete and you await further direction.",
                 "request_continuation": "Pause for dashboard approval of additional calls/pages. Explain why more research is worthwhile, unresolved questions, and next steps. Use before exhausting the allowance if completion is not justified.",
-                "read_page": "Read a permitted HTML page; returns full cleaned evidence and its saved source reference.",
-                "update_profile": "Replace the full Markdown profile with saved-source citations and remaining uncertainties.",
-                "update_questions": "Save the full ordered question index and active question. Assess relevant successfully read sources for every affected question; useful evidence resets that question’s streak. Preserve every existing question ID and prior assessments. Explicit merges retain the original question with status merged, merged_into naming a non-merged target, and closure_reason.",
-                "build_site_index": "Map the company root broadly after saving the profile; returns counts and limitations, then orientation stops.",
+                "read_page": "Read a relevant public HTML URL, including external pages. Returns full cleaned evidence and a stable saved source reference; cached reads avoid another fetch. No web search, PDF or media support.",
+                "list_documents": "Discover saved research documents with revisions and saved source references. Documents are durable working material, not automatically injected memory.",
+                "read_document": "Read a saved research document or source reference without an external fetch.",
+                "write_document": "Write/replace profile.md or an optional Markdown file inside artifacts/. Validates source references and preserves the previous revision.",
+                "build_site_index": "Optionally map the company root for discovery leads; returns counts and limitations. No profile prerequisite.",
                 "query_site_index": "Search any query term across URL/title/description; rank by matched terms then URL. Optional required_phrase and url_contains constrain results. Empty query browses. Paginated discovery only.",
-                "finish_research": "Validate and save final profile, full question index and reason before completion. No open questions permitted.",
+                "finish_research": "Finish using the saved profile.md revision. Explain sufficiency for an informed client interview and later search-market research, and record consequential unresolved gaps. Does not rewrite the profile.",
             }[name],
             "strict": True,
             "parameters": tool_schema(schema),
@@ -53,7 +54,7 @@ def definitions(stage: str = "orientation") -> list[dict[str, JsonValue]]:
 
 
 def assemble_request(
-    directory: Path, run: Run, history: list[str], research: ResearchStart | None
+    directory: Path, run: Run, history: list[str]
 ) -> dict[str, JsonValue]:
     items: list[dict[str, JsonValue]] = []
     for reference in history:
@@ -64,20 +65,15 @@ def assemble_request(
             {key: value for key, value in item.items() if value is not None}
             for item in saved_items
         )
-    instructions = (
-        research.system
-        if research is not None
-        else local_path(directory, "system.md").read_text()
-    )
-    instructions += "\nCommunication: You may send ordinary assistant text alongside zero or one tool call. Progress text does not finish research. Use wait_for_operator to ask a question or pause for direction. During follow-up, answer from saved conversation without unnecessary tool work; use wait_for_operator after answering. Research rules and completion requirements remain unchanged."
+    instructions = local_path(directory, "system.md").read_text()
     if run.followup:
-        instructions += "\nThis is an explicit follow-up interaction. Prior completed artifacts remain saved. Finish any requested further research with finish_research; do not repeat orientation."
+        instructions += "\nThis is an explicit follow-up interaction. Prior completed artifacts remain saved. Finish any requested further research with finish_research."
     return {
         "model": run.settings.model,
         "instructions": instructions,
         "input": list(items),
         "tools": list(definitions(run.stage)),
-        "tool_choice": "auto",
+        "tool_choice": "required",
         "parallel_tool_calls": False,
         "store": False,
         "include": ["reasoning.encrypted_content"],

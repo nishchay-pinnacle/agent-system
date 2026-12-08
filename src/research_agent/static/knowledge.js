@@ -1,5 +1,5 @@
 function versionOriginal(name) {
-  const original = name.split('/')[1];
+  const original = decodeURIComponent(name.split('/')[1]);
   return original === 'research_completion.json' ? 'research/completion.json' : original;
 }
 
@@ -161,7 +161,7 @@ export function createKnowledge({ document, fetchJSON, showError, showKnowledge 
       button.onclick = () => openDocument(original).catch(showError);
       meta.append(button);
     }
-    const versions = (snapshot.artifacts || []).filter(item => item.startsWith('versions/' + name.replaceAll('/', '_') + '/'));
+    const versions = (snapshot.artifacts || []).filter(item => item.startsWith('versions/' + (name === 'research/completion.json' ? 'research_completion.json' : encodeURIComponent(name)) + '/'));
     if (versions.length) {
       const history = el('details');
       history.className = 'history-list';

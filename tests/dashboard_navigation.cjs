@@ -81,5 +81,42 @@ const { createDOM } = require('./frontend_dom.cjs');
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(nodes.document.textContent.includes('Updated source'));
   assert.equal(nodes.document.scrollTop, 120);
+  // Nested editable documents retain distinct, navigable revision histories.
+  const nested = 'artifacts/customer/interview.md';
+  const prior = 'versions/' + encodeURIComponent(nested) + '/abc';
+  reader.selectRun('B');
+  reader.update({ artifacts: [nested, prior], sources: [] });
+  const currentDoc = reader.openDocument(nested);
+  pending.shift().resolve({ html: '<p>Current interview</p>' }); await currentDoc;
+  const history = nodes.document.children.find(node => node.className === 'history-list');
+  assert.ok(history && history.textContent.includes('1 prior version'));
+  history.children[1].onclick();
+  assert.equal(pending[0].url, '/api/document?run=B&name=' + encodeURIComponent(prior));
+  pending.shift().resolve({ html: '<p>Earlier interview</p>' }); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(nodes.document.textContent.includes('← Current interview'));
+  assert.equal(nodes.documents.children.filter(n => n.className === 'document-link').length, 1);
+
+  const { createChat } = await import('../src/research_agent/static/chat.js');
+  const { createStorage } = require('./frontend_dom.cjs');
+  const opened = [];
+  const chat = createChat({ document, storage: createStorage(), post: async () => {},
+    showError: error => { throw error; }, isVisible: () => true, citations: () => {},
+    openDocument: async name => opened.push(name) });
+  chat.selectRun('B');
+  chat.update({ run: { version: 4, status: 'complete' } }, [
+    { kind: 'Tool', name: 'write_document', details: { path: nested }, time: '1' },
+    { kind: 'Tool result', name: 'write_document', details: { artifact: nested }, time: '2' },
+    { kind: 'Tool result', name: 'write_document', details: { error: 'Invalid citation' }, time: '3' },
+  ], true);
+  assert.equal(nodes.events.children[0].children.filter(n => n.tagName === 'BUTTON').length, 0);
+  const link = nodes.events.children[1].children.find(n => n.tagName === 'BUTTON');
+  await link.onclick();
+  assert.deepEqual(opened, [nested], 'activity opens the document actually saved');
+  assert.equal(nodes.events.children[2].children.filter(n => n.tagName === 'BUTTON').length, 0);
+  chat.render({ run: { version: 3, status: 'waiting' }, compatibility_message: 'Historical run is view-only' });
+  assert.equal(nodes.message.disabled, true);
+  assert.equal(nodes.send.disabled, true);
+  assert.equal(nodes.resume.disabled, true);
+  assert.equal(nodes.delivery.textContent, 'Historical run is view-only');
   console.log('Dashboard navigation regression passed: independent runs, selection, history, filtering, citations and stale-document rejection.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

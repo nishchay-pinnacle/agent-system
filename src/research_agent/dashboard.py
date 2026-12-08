@@ -6,7 +6,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
@@ -223,6 +223,8 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                 directory = run_directory(root, run_id)
                 if not local_path(directory, "run.json").is_file():
                     raise ValueError("Unknown run")
+                if read_json(directory, "run.json").get("version") != 4:
+                    raise ValueError("Historical run is view-only")
                 if action != "/api/continuation":
                     if action == "/api/message":
                         workspace.receive(run_id, Message.model_validate_json(raw))
@@ -245,7 +247,6 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                 if decision.approve and (
                     run.settings.max_model_calls + decision.additional_calls > 1000
                     or run.research_page_budget + decision.additional_pages > 10000
-                    or (run.stage != "research" and decision.additional_pages)
                 ):
                     raise ValueError("Allowance exceeds supported limits")
                 save_json(
@@ -331,11 +332,22 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                                 "content": text,
                                 "html": render_profile(text)
                                 if name.endswith(".md")
-                                or name.startswith("versions/profile.md/")
+                                or name.startswith("versions/")
+                                and unquote(name.split("/")[1]).endswith(".md")
                                 else None,
                             }
                         else:
                             data = state(directory, bodies=False)
+                            saved_run = read_json(directory, "run.json")
+                            data["execution_compatible"] = (
+                                saved_run.get("version") == 4
+                                and saved_run.get("stage") == "product_research"
+                            )
+                            data["compatibility_message"] = (
+                                ""
+                                if data["execution_compatible"]
+                                else "This historical run is view-only. Start a new product-research run; its saved evidence and conversation are preserved."
+                            )
                             data["messages"] = list(messages(directory))
                             data["active"] = workspace.active(directory.name)
                             data["stopping"] = local_path(
