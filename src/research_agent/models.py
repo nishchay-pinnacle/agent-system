@@ -84,6 +84,9 @@ class ContinuationDecision(BaseModel):
 
 
 class Run(BaseModel):
+    followup: bool = False
+    interaction: int = Field(default=0, ge=0)
+    waiting: bool = False
     version: int = 3
     run_id: str
     inputs: Inputs
@@ -195,3 +198,8 @@ class FinishArgs(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
     profile: str = Field(min_length=1)
     question_index: QuestionIndex
+
+
+class WaitArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    question: str = Field(min_length=1, max_length=4000)

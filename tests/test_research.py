@@ -228,6 +228,7 @@ def test_research_continuation_preserves_orientation_and_retains_all_exchanges(
     assert "Target campaign product: Widget" in first["input"][0]["content"]
     assert {tool["name"] for tool in first["tools"]} == {
         "request_continuation",
+        "wait_for_operator",
         "query_site_index",
         "read_page",
         "update_profile",

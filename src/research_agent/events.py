@@ -9,7 +9,6 @@ from pydantic import JsonValue
 
 from research_agent.models import Run
 from research_agent.storage import firecrawl_counts, local_path, read_json
-from research_agent.terminal import terminal_event
 
 
 class Activity:
@@ -17,8 +16,7 @@ class Activity:
         self,
         directory: Path | None = None,
         *,
-        present: Callable[[str, str, Mapping[str, object]], None]
-        | None = terminal_event,
+        present: Callable[[str, str, Mapping[str, object]], None] | None = None,
     ) -> None:
         self.present = present
         self.directory = directory

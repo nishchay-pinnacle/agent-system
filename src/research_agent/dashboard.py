@@ -1,5 +1,6 @@
 """Localhost dashboard with saved continuation decisions; no provider calls."""
 
+import hashlib
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -10,8 +11,10 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from pydantic import JsonValue
 
+from research_agent.conversation import Message, messages, submit
 from research_agent.models import ContinuationDecision, Run
 from research_agent.storage import local_path, read_json, run_directory, save_json
+from research_agent.workspace import StartRequest, Workspace
 
 
 def render_profile(content: str) -> str:
@@ -31,7 +34,7 @@ def render_profile(content: str) -> str:
     return str(soup)
 
 
-def state(directory: Path) -> dict[str, JsonValue]:
+def state(directory: Path, *, bodies: bool = True) -> dict[str, JsonValue]:
     def optional(name: str) -> dict[str, JsonValue] | None:
         return (
             read_json(directory, name) if local_path(directory, name).exists() else None
@@ -57,14 +60,19 @@ def state(directory: Path) -> dict[str, JsonValue]:
                 ),
                 "url": metadata.get("requested_url"),
                 "title": metadata.get("title"),
-                "content": local_path(directory, reference).read_text(),
+                "reference": reference,
+                **(
+                    {"content": local_path(directory, reference).read_text()}
+                    if bodies
+                    else {}
+                ),
             }
         )
     profile = local_path(directory, "profile.md")
-    profile_text = profile.read_text() if profile.exists() else None
+    profile_text = profile.read_text() if bodies and profile.exists() else None
     return {
         "run": read_json(directory, "run.json"),
-        "questions": optional("questions.json"),
+        "questions": optional("questions.json") if bodies else None,
         "context": optional("debug/context.json"),
         "firecrawl": optional("debug/firecrawl-counts.json"),
         "calls": calls,
@@ -74,6 +82,31 @@ def state(directory: Path) -> dict[str, JsonValue]:
         else None,
         "sources": sources,
     }
+
+
+def artifact_names(directory: Path) -> list[str]:
+    # Only readable research documents, never raw captures, prompts or diagnostics.
+    names = [
+        p.name
+        for p in directory.iterdir()
+        if p.is_file()
+        and not p.is_symlink()
+        and (p.suffix == ".md" and p.name != "system.md" or p.name == "questions.json")
+    ]
+    for folder in ("artifacts", "versions"):
+        names.extend(
+            str(p.relative_to(directory))
+            for p in local_path(directory, folder).rglob("*")
+            if p.is_file()
+            and not p.is_symlink()
+            and (folder == "versions" or p.suffix in {".md", ".txt", ".json"})
+        )
+    names.extend(
+        str(p.relative_to(directory))
+        for p in local_path(directory, "sources").glob("s_*.md")
+        if p.is_file() and not p.is_symlink()
+    )
+    return sorted(names)
 
 
 def events(directory: Path, offset: int) -> dict[str, JsonValue]:
@@ -92,12 +125,20 @@ def events(directory: Path, offset: int) -> dict[str, JsonValue]:
 
 
 def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
+    workspace = Workspace(root)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             pass
 
         def do_POST(self) -> None:
-            if urlsplit(self.path).path != "/api/continuation":
+            if urlsplit(self.path).path not in {
+                "/api/continuation",
+                "/api/message",
+                "/api/start",
+                "/api/resume",
+                "/api/stop",
+            }:
                 self.send_error(501)
                 return
             assert isinstance(self.server, ThreadingHTTPServer)
@@ -116,13 +157,37 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                 if self.headers.get("Content-Type") != "application/json":
                     raise ValueError("Expected JSON")
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 4096:
+                if not 0 < length <= 32768:
                     raise ValueError("Invalid body size")
                 query = parse_qs(urlsplit(self.path).query)
-                directory = run_directory(root, query.get("run", [selected or ""])[0])
-                decision = ContinuationDecision.model_validate_json(
-                    self.rfile.read(length)
-                )
+                raw = self.rfile.read(length)
+                action = urlsplit(self.path).path
+                if action == "/api/start":
+                    run_id = workspace.create(StartRequest.model_validate_json(raw))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"run_id": run_id}).encode())
+                    return
+                run_id = query.get("run", [selected or ""])[0]
+                directory = run_directory(root, run_id)
+                if not local_path(directory, "run.json").is_file():
+                    raise ValueError("Unknown run")
+                if action != "/api/continuation":
+                    if action == "/api/message":
+                        submit(directory, Message.model_validate_json(raw))
+                        if read_json(directory, "run.json").get(
+                            "waiting"
+                        ) and not workspace.active(run_id):
+                            workspace.resume(run_id)
+                    elif action == "/api/resume":
+                        workspace.resume(run_id)
+                    else:
+                        workspace.stop(run_id)
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                decision = ContinuationDecision.model_validate_json(raw)
                 run = Run.model_validate(read_json(directory, "run.json"))
                 pending = run.continuation
                 if (
@@ -158,7 +223,16 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
             parsed = urlsplit(self.path)
             query = parse_qs(parsed.query)
             try:
-                if parsed.path == "/":
+                if parsed.path in {"/dashboard.js", "/dashboard.css"}:
+                    body = (
+                        files("research_agent")
+                        .joinpath("static" + parsed.path)
+                        .read_bytes()
+                    )
+                    content_type = (
+                        "text/javascript" if parsed.path.endswith(".js") else "text/css"
+                    )
+                elif parsed.path == "/":
                     body = (
                         files("research_agent")
                         .joinpath("static/dashboard.html")
@@ -180,15 +254,46 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                             if root.exists()
                             else [],
                         }
-                    elif parsed.path in {"/api/state", "/api/events"}:
+                    elif parsed.path in {"/api/state", "/api/events", "/api/document"}:
                         directory = run_directory(
                             root, query.get("run", [selected or ""])[0]
                         )
-                        data = (
-                            state(directory)
-                            if parsed.path == "/api/state"
-                            else events(directory, int(query.get("offset", ["0"])[0]))
-                        )
+                        if parsed.path == "/api/events":
+                            data = events(directory, int(query.get("offset", ["0"])[0]))
+                        elif parsed.path == "/api/document":
+                            name = query.get("name", [""])[0]
+                            if name not in artifact_names(directory):
+                                raise ValueError("Unknown document")
+                            text = local_path(directory, name).read_text()
+                            if name.startswith("sources/"):
+                                metadata = read_json(
+                                    directory, name.removesuffix(".md") + ".json"
+                                )
+                                if hashlib.sha256(
+                                    text.encode()
+                                ).hexdigest() != metadata.get("cleaned_sha256"):
+                                    raise ValueError("Source integrity check failed")
+                            data = {
+                                "name": name,
+                                "content": text,
+                                "html": render_profile(text)
+                                if name.endswith(".md")
+                                else None,
+                            }
+                        else:
+                            data = state(directory, bodies=False)
+                            data["messages"] = list(messages(directory))
+                            data["active"] = workspace.active(directory.name)
+                            data["stopping"] = local_path(
+                                directory, "conversation/stop"
+                            ).exists()
+                            data["artifacts"] = list(artifact_names(directory))
+                            data["revisions"] = {
+                                name: str(
+                                    local_path(directory, name).stat().st_mtime_ns
+                                )
+                                for name in artifact_names(directory)
+                            }
                     else:
                         self.send_error(404)
                         return
@@ -204,7 +309,7 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'",
+                "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'",
             )
             self.end_headers()
             self.wfile.write(body)

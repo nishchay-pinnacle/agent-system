@@ -25,6 +25,7 @@ from research_agent.storage import (
     run_lock,
     save_run,
 )
+from research_agent.terminal import terminal_event
 from research_agent.tools import ResearchTools
 
 
@@ -56,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     load_dotenv(Path.cwd() / ".env", override=False)
     configure_logging()
-    display = Activity()
+    display = Activity(present=terminal_event)
     directory: Path | None = None
     summary_ready = False
     stage = "Orientation"
@@ -95,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             directory = run_directory(root, args.run_id)
         with run_lock(directory):
+            local_path(directory, "conversation/stop").unlink(missing_ok=True)
             saved = read_json(directory, "run.json")
             if saved.get("version") != 3:
                 raise ValueError(
@@ -162,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                     index_result_limit=args.index_result_limit,
                 )
                 stage = "Research"
-            display = Activity(directory)
+            display = Activity(directory, present=terminal_event)
             summary_ready = True
             display.event(
                 "Research",
@@ -186,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.stage == "orientation"
                 and intent is not None
                 and intent.full_workflow
+                and run.status == "complete"
             ):
                 # run_agent returned successfully and validated orientation artifacts.
                 # Keep this handoff inside the same run lock; begin_research persists
@@ -205,6 +208,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 display.skill("research", "Loaded")
                 run_agent(directory, run, model, tools, display)
+            if run.status != "complete":
+                display.event("Paused", run.status)
+                display.summary(directory, run.status)
+                return 0
             display.event(
                 "Complete",
                 f"{stage} complete",

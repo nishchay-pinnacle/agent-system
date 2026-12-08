@@ -36,6 +36,7 @@ def definitions(stage: str = "orientation") -> list[dict[str, JsonValue]]:
             "type": "function",
             "name": name,
             "description": {
+                "wait_for_operator": "Ask the operator a question and pause until a new operator message arrives. Also use when a conversational answer is complete and you await further direction.",
                 "request_continuation": "Pause for dashboard approval of additional calls/pages. Explain why more research is worthwhile, unresolved questions, and next steps. Use before exhausting the allowance if completion is not justified.",
                 "read_page": "Read a permitted HTML page; returns full cleaned evidence and its saved source reference.",
                 "update_profile": "Replace the full Markdown profile with saved-source citations and remaining uncertainties.",
@@ -63,14 +64,20 @@ def assemble_request(
             {key: value for key, value in item.items() if value is not None}
             for item in saved_items
         )
+    instructions = (
+        research.system
+        if research is not None
+        else local_path(directory, "system.md").read_text()
+    )
+    instructions += "\nCommunication: You may send ordinary assistant text alongside zero or one tool call. Progress text does not finish research. Use wait_for_operator to ask a question or pause for direction. During follow-up, answer from saved conversation without unnecessary tool work; use wait_for_operator after answering. Research rules and completion requirements remain unchanged."
+    if run.followup:
+        instructions += "\nThis is an explicit follow-up interaction. Prior completed artifacts remain saved. Finish any requested further research with finish_research; do not repeat orientation."
     return {
         "model": run.settings.model,
-        "instructions": research.system
-        if research is not None
-        else local_path(directory, "system.md").read_text(),
+        "instructions": instructions,
         "input": list(items),
         "tools": list(definitions(run.stage)),
-        "tool_choice": "required",
+        "tool_choice": "auto",
         "parallel_tool_calls": False,
         "store": False,
         "include": ["reasoning.encrypted_content"],

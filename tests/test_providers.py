@@ -68,6 +68,7 @@ def test_openai_sdk_sends_exact_model_and_tools(
     assert sent[0]["model"] == "explicit-test-model"
     assert {tool["name"] for tool in sent[0]["tools"]} == {
         "request_continuation",
+        "wait_for_operator",
         "read_page",
         "update_profile",
         "build_site_index",

@@ -3,8 +3,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const html = fs.readFileSync('src/research_agent/static/dashboard.html', 'utf8');
-const script = html.slice(html.indexOf('async function fetchJSON'), html.indexOf('</script>'));
+const js = fs.readFileSync('src/research_agent/static/dashboard.js', 'utf8');
+const script = js.slice(js.indexOf('async function fetchJSON'));
 const pending = [], timers = [], renders = [];
 const nodes = {
   runs: {value: 'A', options: [{value: 'A'}, {value: 'B'}]},
@@ -16,12 +16,15 @@ const context = vm.createContext({
   run: 'A', generation: 0, offset: 0, last: '', data: {}, expanded: new Set(),
   $: id => nodes[id],
   el: (tag, text) => ({tag, text, append(...children) {this.children = children;}}),
+  resetConversation: () => {},
+  activityEntry: event => nodes.events.append(event),
   render: () => renders.push(vm.runInContext('data', context)),
   document: {querySelectorAll: () => []},
   fetch: url => new Promise((resolve, reject) => pending.push({url, resolve, reject})),
   AbortSignal: {timeout: () => undefined},
   setTimeout: (callback, delay) => {assert.equal(delay, 1000);timers.push(callback);},
   encodeURIComponent,
+  localStorage: {getItem: () => null},
 });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 async function respond(path, value) {

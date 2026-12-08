@@ -17,6 +17,7 @@ from research_agent.models import (
     ReadArgs,
     Run,
     Settings,
+    WaitArgs,
 )
 from research_agent.providers import Pages
 from research_agent.sources import Sources
@@ -26,6 +27,7 @@ from research_agent.urls import public_url
 def tool_models(stage: str) -> dict[str, type[BaseModel]]:
     common: dict[str, type[BaseModel]] = {
         "request_continuation": ContinuationArgs,
+        "wait_for_operator": WaitArgs,
         "read_page": ReadArgs,
         "update_profile": ProfileArgs,
         "update_questions": QuestionIndex,
@@ -66,6 +68,8 @@ class ResearchTools:
             raise ToolInputError(f"Invalid {name} arguments: {errors}") from exc
         except ValueError as exc:
             raise ToolInputError(str(exc)) from exc
+        if isinstance(args, WaitArgs):
+            return {"question": args.question, "waiting": True}
         if isinstance(args, ContinuationArgs):
             return args.model_dump(mode="json")
         if isinstance(args, QuestionIndex):

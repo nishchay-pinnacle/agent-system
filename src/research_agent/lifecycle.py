@@ -7,6 +7,7 @@ from pathlib import Path
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import TypeAdapter
 
+from research_agent.conversation import check_stop
 from research_agent.events import Activity
 from research_agent.models import (
     RESEARCH_RECEIPT,
@@ -83,6 +84,7 @@ def activate_research(directory: Path, run: Run) -> ResearchStart:
             }
         )
         run.stage, run.status, run.error = "research", "incomplete", None
+        run.interaction, run.waiting, run.followup = 0, False, False
         run.research_page_budget = start.page_budget
         save_run(directory, run)
     return start
@@ -111,7 +113,14 @@ def begin_research(
     if not local_path(directory, RESEARCH_START).exists():
         package = files("research_agent")
         with SqliteSaver.from_conn_string(
-            str(local_path(directory, "checkpoints.sqlite"))
+            str(
+                local_path(
+                    directory,
+                    f"conversation/{run.stage}-session-{run.interaction}/checkpoints.sqlite"
+                    if run.interaction
+                    else "checkpoints.sqlite",
+                )
+            )
         ) as saver:
             checkpoint = saver.get({"configurable": {"thread_id": run.run_id}})
         if checkpoint is None:
@@ -170,6 +179,7 @@ def await_continuation(
     save_run(directory, run)
     display.event("Paused", "Awaiting dashboard continuation approval")
     while True:
+        check_stop(directory)
         path = local_path(directory, "continuation-decision.json")
         if path.exists():
             decision = ContinuationDecision.model_validate(

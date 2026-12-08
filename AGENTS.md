@@ -6,7 +6,10 @@ This project is one local company research agent with orientation and explicit H
 research stages, runtime-loaded skills, LangGraph SQLite checkpoints and run-local
 files. Keep orientation-only start/resume available. Both stages retain every exchange across handoff and resume without compaction or
 truncation. Keep the localhost dashboard lightweight, including its existing
-continuation decisions. Do not add subagents,
+continuation decisions and Chat/Knowledge workspace. `workspace.py` owns local
+worker threads; `conversation.py` owns durable message delivery. Stop only at safe
+boundaries and never restart paid work automatically after process restart.
+Do not add subagents,
 external search, PDF/media processing,
 approval flows, queues, services or a memory framework without a new request.
 
@@ -100,6 +103,7 @@ uv run ruff format --check .
 uv run mypy src/research_agent
 uv run pytest
 node tests/dashboard_polling.cjs
+node tests/workspace_messages.cjs
 ```
 
 Use targeted pytest paths for localized changes. For documentation-only changes,

@@ -47,6 +47,14 @@ def local_path(directory: Path, name: str) -> Path:
 def write_text(directory: Path, name: str, content: str) -> None:
     path = local_path(directory, name)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if (
+        name in {"profile.md", "questions.json", "research/completion.json"}
+        and path.exists()
+        and path.read_text(encoding="utf-8") != content
+    ):
+        old = path.read_text(encoding="utf-8")
+        digest = hashlib.sha256(old.encode()).hexdigest()
+        write_text(directory, f"versions/{name.replace('/', '_')}/{digest}", old)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as handle:

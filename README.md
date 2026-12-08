@@ -104,33 +104,41 @@ uv run python -m research_agent.main dashboard
 # Optional: --run-id orientation_YOUR_RUN_ID --port 8765 --data-dir data
 ```
 
-Open [localhost dashboard](http://127.0.0.1:8765). It displays saved artifacts and uses no API
-credentials. Start/resume remains in the CLI. The left pane follows activity only
-while you are at the bottom. The right pane shows saved metrics, per-call usage,
-questions in saved priority order, the profile, and full cleaned sources. Clicking
-`[S1]` opens that source. Both panes scroll independently; polling preserves tab,
-expansion, and scroll state. “Request size / byte limit” shows the application request size. Unknown usage is shown as unavailable; cached input
-and reasoning output are subsets, never added twice. Profile rendering supports
-headings, lists, tables, emphasis, links, and clickable citations using the existing
-Markdown parser with raw HTML disabled. Images are rendered as alt text. Polling
-waits for each cycle to complete before scheduling the next; run switches invalidate
-in-flight results.
+Open [localhost workspace](http://127.0.0.1:8765). The server owns local worker
+threads, so closing or refreshing a browser does not stop research. Configure the
+same provider credentials as the CLI before using **New research** or **Resume /
+follow up**. These actions can make paid API calls. Select an existing run in the
+sidebar; starting a run uses the existing company/product inputs and budgets.
 
-The model receives remaining call/page allowances and the application byte limit
-on each turn. It can use `request_continuation` before exhaustion to explain why
-more research is worthwhile and request additional calls/pages. The dashboard
-shows this request with editable allowances and **Approve and continue** / **Keep
-paused** buttons. Only the research process applies approved allowances, once;
-all exchanges and budget messages remain in history. Existing completion checks
-still apply. Approval does not change the byte limit or provider context limits.
+**Chat** combines durable operator messages, assistant replies, and expandable
+model/tool activity. Sending saves a message before acknowledgement. Active research
+includes messages in order at the next model-call boundary; a request already in
+flight cannot receive them. “Included in request” identifies a reserved model
+attempt, not proof the provider processed it. Repeated submissions use the same
+message ID. Drafts and uncertain submissions survive browser refresh locally.
 
-Keep the research command running while awaiting dashboard approval. Closing the
-browser does not lose the request. If the research process exits (including after
-**Keep paused**), save approval in the dashboard and restart with the usual
-`resume --run-id ...` command. If the model exhausts its calls without requesting
-continuation, the run saves a runtime exhaustion notice and exits incomplete;
-approve that notice and resume. This fallback does not invent an AI explanation.
-No dashboard worker, background service, or automatic process launcher is added.
+Use **Resume / follow up** after stopping or completion. An agent's explicit
+`wait_for_operator` pauses without completing research; sending an answer resumes
+that wait. Progress-only text continues research. Completed research can answer
+questions without scraping or rewriting artifacts, or perform requested follow-up
+research in the same retained conversation. Existing research rules still apply.
+
+**Stop** prevents another model/tool action at the next safe boundary. An ongoing
+provider call may finish and be charged; its saved response is reused on resume.
+Stop also exits continuation waiting. The server never launches work automatically
+after application restart: interrupted work is shown as paused and requires Resume.
+Only one execution holds a run's existing filesystem lock.
+
+Continuation requests appear in Chat with editable additional call/page allowances.
+Approval does not change byte limits. If execution is inactive, approve then Resume.
+CLI resume overrides remain available for total ceilings and the input byte limit.
+
+**Knowledge** lists artifacts, earlier content versions, and sources. Click a
+citation to open its source. Full document bodies are fetched only when opened;
+source hashes are checked. Open documents update when changed, preserving scroll.
+Question/interview information is available in the saved question index. Additional
+root Markdown and `artifacts/` Markdown/text/JSON documents are listed automatically.
+Raw captures, credentials, instructions, checkpoints, and diagnostics are not served.
 
 ## Configuration
 
@@ -172,8 +180,16 @@ cannot resume under the new schemas or frozen prompts. Start a new run; there is
 no automatic migration. `.env`, `.venv`, and `data/` are ignored. Run artifacts
 contain private research/transcripts; only one writer may hold a run's local lock.
 
-`data/jobs/` also contains older saved work in this checkout. Current code reads
-`data/runs/`; it has no `jobs/` reader or migration. Both directories are preserved.
+Older installations may contain `data/jobs/`. Current code uses `data/runs/`;
+there is no automatic migration. Preserve older data.
+
+Workspace additions are optional on version-3 runs: `interaction=0`, `waiting=false`,
+and `followup=false` retain their old meaning when absent. `conversation/inbox.sqlite`
+holds ordered, idempotent operator messages and their first request inclusion;
+`conversation/operator-*.json` holds replayable user messages. Follow-up sessions
+have separate checkpoints and full history references under `conversation/<stage>-session-N/`.
+Existing `debug/` transcript references remain required and are never migrated.
+`versions/` preserves prior profile, question, and completion content by hash.
 
 ## Code layout
 
@@ -188,7 +204,8 @@ contain private research/transcripts; only one writer may hold a run's local loc
 | `artifacts.py` | Profiles, questions, completion validation and writes |
 | `models.py`, `storage.py`, `urls.py` | Pydantic schemas; local files/locks/counters; URL validation |
 | `events.py`, `terminal.py` | Shared sanitized activity and usage; terminal rendering |
-| `dashboard.py`, `static/` | Saved-state HTTP API and existing frontend |
+| `dashboard.py`, `workspace.py`, `static/` | Local HTTP API, per-run workers, Chat/Knowledge frontend |
+| `conversation.py` | Durable message inbox, delivery accounting, stop boundaries |
 
 Prompts and runtime skills remain under `src/research_agent/`. Fortanix reference
 Markdown lives under `examples/reference/fortanix/` and is not loaded at runtime.
@@ -203,6 +220,7 @@ uv run mypy src/research_agent
 uv run pytest
 # Standalone scheduler regression (Node.js; no packages):
 node tests/dashboard_polling.cjs
+node tests/workspace_messages.cjs
 ```
 
 Tests use fake providers and temporary files with real SQLite persistence. They

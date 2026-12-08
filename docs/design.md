@@ -83,27 +83,39 @@ Legacy run versions are rejected before parsing their old settings or executing
 frozen prompts. No data migration, reset, or token-to-byte reinterpretation occurs.
 The dashboard reads raw saved metadata so legacy artifacts remain viewable.
 
-## Dashboard
+## Local workspace
 
-`dashboard.py` serves one static HTML document and three JSON GET endpoints on
-127.0.0.1 only: run listing, current state, and incremental events. Host validation
-blocks DNS rebinding and no CORS is enabled. The existing same-origin
-`POST /api/continuation` validates and saves a decision for the pending request;
-the research process applies allowances once. The dashboard does not execute
-research or launch processes. Run IDs and
-artifact paths use the existing traversal/symlink protections. Only explicit saved
-artifact types are exposed; credentials, captures, arbitrary debug files, and
-SQLite files are not served. Scraped content is inserted as text. Profiles use the installed Markdown parser
-with raw HTML disabled and tables enabled; images are replaced with alt text and
-links are restricted to HTTP(S)/mailto. Only this rendered output is inserted as
-HTML; citation buttons are attached to text nodes outside links and code.
+`workspace.py` owns a thread per active run. Threads acquire the existing run lock;
+process restart starts no workers. UI start/resume use the same providers, runtime,
+and stage lifecycle as the CLI. Worker presence is process-local, so interrupted
+work cannot remain falsely marked as running. Browser lifetime does not own workers.
 
-The browser schedules its next poll one second after the prior cycle completes,
-uses generation IDs to reject results after run switches (including A → B → A), and preserves tab/filter/expansion/scroll state, and
-follows activity only near its bottom. Source citations select saved sources.
-Metrics reuse response usage and Firecrawl counters; no secondary usage store is
-introduced. Cached and reasoning tokens are displayed as subsets. Missing usage
-and legacy counters remain unavailable, with response coverage shown separately.
+`conversation/inbox.sqlite` serializes submissions with unique client message IDs.
+Messages are committed before acknowledgement. At each model boundary, ordered
+message files absent from checkpoint history are appended. Request-history sidecars
+preserve that exact selection when replaying a saved response. Inclusion is recorded
+against the reserved call, not as provider acknowledgement. Failed calls retain the
+messages on retry. Stop is checked before model and tool actions and during
+continuation waiting; it does not cancel an in-flight external call.
+
+Assistant text and zero/one tool calls are supported. Ordinary progress text keeps
+the loop running. `wait_for_operator` ends an execution with waiting status. A new
+message resumes that wait with the previous full history. Completed research uses
+explicit follow-up sessions, retaining original completion records and separate
+checkpoints. Answer-only follow-ups wait without requiring artifacts. Research
+follow-ups still require the existing finish validation. Content-addressed versions
+are written before profile/question/completion replacements; no old runs are reset.
+
+The localhost API validates Host on reads and Host plus exact Origin on writes.
+Only explicit readable artifacts are served. Markdown rendering keeps raw HTML
+disabled, removes images and restricts links. Source bodies require matching hashes.
+Status polling excludes document bodies; document fetches validate selection against
+the artifact allowlist. HTML, CSS, and JavaScript are separate static files.
+
+The browser retains its serialized one-second polling scheduler, incremental event
+cursor and generation checks, including A → B → A switches. Conversation entries
+are appended without replacing expanded entries. Drafts and retry IDs are stored
+per run in localStorage. Source/document fetches also reject stale selections.
 
 ## Existing scope
 

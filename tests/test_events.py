@@ -11,7 +11,7 @@ from research_agent.events import Activity
 def test_recording_without_terminal_preserves_order_and_redaction(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    activity = Activity(tmp_path, present=None)
+    activity = Activity(tmp_path)
     activity.event(
         "Tool",
         "read_page",

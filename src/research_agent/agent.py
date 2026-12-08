@@ -7,8 +7,15 @@ from typing import TypedDict
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
+from research_agent.conversation import (
+    Stopped,
+    check_stop,
+    include_pending,
+    mark_included,
+    pending,
+)
 from research_agent.errors import ToolInputError
 from research_agent.events import Activity
 from research_agent.lifecycle import activate_research, await_continuation
@@ -53,14 +60,49 @@ def run_agent(
             "research/user.json",
             {"items": [{"role": "user", "content": research.receipt}]},
         )
+    if run.waiting and not pending(directory):
+        return
+    if (run.waiting or run.status == "complete") and pending(directory):
+        if run.status == "complete" and run.stage == "research":
+            run.followup = True
+        previous = (
+            f"conversation/{run.stage}-session-{run.interaction}/checkpoints.sqlite"
+            if run.interaction
+            else (
+                "research/checkpoints.sqlite"
+                if run.stage == "research"
+                else "checkpoints.sqlite"
+            )
+        )
+        with SqliteSaver.from_conn_string(
+            str(local_path(directory, previous))
+        ) as saver:
+            saved = saver.get({"configurable": {"thread_id": run.run_id}})
+        if saved is None:
+            raise ValueError("Missing prior conversation checkpoint")
+        run.interaction += 1
+        save_json(
+            directory,
+            f"conversation/{run.stage}-session-{run.interaction}/start.json",
+            {"history": saved["channel_values"]["history"]},
+        )
+        run.waiting = False
+        run.status = "incomplete"
+        save_run(directory, run)
     tools.sources.run, tools.sources.settings = run, run.settings
     prefix = "research-" if run.stage == "research" else ""
+    transcripts = (
+        f"conversation/{run.stage}-session-{run.interaction}"
+        if run.interaction
+        else "debug"
+    )
 
     def model_node(state: State) -> State:
+        check_stop(directory)
         turn = state["turn"]
         history = list(state["history"])
-        response_name = f"debug/{prefix}turn-{turn:04d}.response.json"
-        request_name = f"debug/{prefix}turn-{turn:04d}.request.json"
+        response_name = f"{transcripts}/{prefix}turn-{turn:04d}.response.json"
+        request_name = f"{transcripts}/{prefix}turn-{turn:04d}.request.json"
         if not local_path(directory, response_name).exists():
             if run.continuation is not None and run.continuation.status == "pending":
                 if (
@@ -82,7 +124,7 @@ def run_agent(
                         run.continuation.request_id,
                         run.continuation,
                     )
-            budget_name = f"debug/{prefix}turn-{turn:04d}.budget.json"
+            budget_name = f"{transcripts}/{prefix}turn-{turn:04d}.budget.json"
             budget = {
                 "stage": run.stage,
                 "model_calls_used": run.model_calls,
@@ -111,6 +153,7 @@ def run_agent(
                     ]
                 },
             )
+            history = include_pending(directory, history)
             history.append(budget_name)
             request = assemble_request(directory, run, history, research)
             # Count the complete application request, including opaque reasoning,
@@ -147,12 +190,14 @@ def run_agent(
                 raise ValueError(
                     f"Model-call limit exhausted; {run.stage} incomplete. Resume with a higher --max-model-calls to continue explicitly."
                 )
+            save_json(directory, request_name + ".history.json", {"history": history})
             save_json(directory, request_name, request)
             run.model_calls += 1
             save_json(
                 directory, f"debug/call-{run.model_calls:04d}.request.json", request
             )
             save_run(directory, run)
+            mark_included(directory, history, run.model_calls)
             display.model_call(run.model_calls, run.settings.model)
             response = model.generate(request)
             save_json(
@@ -176,23 +221,41 @@ def run_agent(
                 )
             output = JSON_ITEMS.validate_python(response.get("output"))
             calls = [item for item in output if item.get("type") == "function_call"]
-            if len(calls) != 1:
+            if len(calls) > 1:
                 raise ValueError(
-                    "Expected exactly one stage tool call; response retained"
+                    "Expected at most one stage tool call; response retained"
                 )
             save_json(directory, response_name, {"items": output})
+            for item in output:
+                content = item.get("content")
+                if item.get("type") == "message" and isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "output_text":
+                            display.event("Assistant", str(part.get("text", "")))
         else:
             display.event("Model", "Reusing saved response")
-            budget_name = f"debug/{prefix}turn-{turn:04d}.budget.json"
-            if local_path(directory, budget_name).exists():
+            if local_path(directory, request_name + ".history.json").exists():
+                history = TypeAdapter(list[str]).validate_python(
+                    read_json(directory, request_name + ".history.json")["history"]
+                )
+            budget_name = f"{transcripts}/{prefix}turn-{turn:04d}.budget.json"
+            if (
+                local_path(directory, budget_name).exists()
+                and budget_name not in history
+            ):
                 history.append(budget_name)
         return {"history": history + [response_name], "turn": turn}
 
     def tool_node(state: State) -> State:
+        check_stop(directory)
         output = JSON_ITEMS.validate_python(
             read_json(directory, state["history"][-1])["items"]
         )
-        call = next(item for item in output if item.get("type") == "function_call")
+        call = next(
+            (item for item in output if item.get("type") == "function_call"), None
+        )
+        if call is None:
+            return {"history": state["history"], "turn": state["turn"] + 1}
         name, arguments, call_id = (
             call.get("name"),
             call.get("arguments"),
@@ -200,7 +263,7 @@ def run_agent(
         )
         if not all(isinstance(v, str) for v in (name, arguments, call_id)):
             raise ValueError("Malformed function call")
-        result_name = f"debug/{prefix}turn-{state['turn']:04d}.tool.json"
+        result_name = f"{transcripts}/{prefix}turn-{state['turn']:04d}.tool.json"
         if not local_path(directory, result_name).exists():
             display.tool_call(str(name), str(arguments))
             try:
@@ -224,6 +287,9 @@ def run_agent(
                     "error": str(exc),
                     "action": "Correct the arguments or fulfill the prerequisite, then retry.",
                 }
+            if name == "wait_for_operator" and result.get("waiting"):
+                run.waiting = True
+                display.event("Assistant", str(result["question"]))
             display.tool_result(str(name), result)
             save_json(
                 directory,
@@ -244,9 +310,21 @@ def run_agent(
                 read_json(directory, result_name)["items"]
             )
             result = JSON_OBJECT.validate_json(str(saved_items[0]["output"]))
+        if result.get("waiting"):
+            run.waiting = True
         return {"history": state["history"] + [result_name], "turn": state["turn"] + 1}
 
     def route(state: State) -> str:
+        if run.waiting:
+            return END
+        if run.followup:
+            latest = read_json(directory, state["history"][-1])
+            items = JSON_ITEMS.validate_python(latest["items"])
+            output = items[0].get("output") if items else None
+            result = (
+                JSON_OBJECT.validate_json(output) if isinstance(output, str) else {}
+            )
+            return END if result.get("finished") else "model"
         return END if tools.artifacts.complete() else "model"
 
     graph = StateGraph(State)
@@ -265,7 +343,9 @@ def run_agent(
         tools.sources.validate_artifacts()
         checkpoint_path = local_path(
             directory,
-            "research/checkpoints.sqlite"
+            f"conversation/{run.stage}-session-{run.interaction}/checkpoints.sqlite"
+            if run.interaction
+            else "research/checkpoints.sqlite"
             if research is not None
             else "checkpoints.sqlite",
         )
@@ -273,7 +353,17 @@ def run_agent(
             compiled = graph.compile(checkpointer=saver)
             snapshot = compiled.get_state(config)
             if snapshot.values and not snapshot.next:
-                if not tools.artifacts.complete():
+                last_items = JSON_ITEMS.validate_python(
+                    read_json(directory, snapshot.values["history"][-1])["items"]
+                )
+                last_output = last_items[0].get("output") if last_items else None
+                last_result = (
+                    JSON_OBJECT.validate_json(last_output)
+                    if isinstance(last_output, str)
+                    else {}
+                )
+                run.waiting = bool(last_result.get("waiting"))
+                if not run.waiting and not tools.artifacts.complete():
                     raise ValueError(
                         "Completed checkpoint has missing artifacts; restore run files"
                     )
@@ -282,17 +372,28 @@ def run_agent(
                     None
                     if snapshot.values
                     else {
-                        "history": research.history + ["research/user.json"]
+                        "history": TypeAdapter(list[str]).validate_python(
+                            read_json(
+                                directory,
+                                f"conversation/{run.stage}-session-{run.interaction}/start.json",
+                            )["history"]
+                        )
+                        if run.interaction
+                        else research.history + ["research/user.json"]
                         if research is not None
                         else ["user.json"],
                         "turn": 0,
                     }
                 )
                 compiled.invoke(initial, config=config)
-        if not tools.artifacts.complete():
+        if not run.waiting and not run.interaction and not tools.artifacts.complete():
             raise ValueError(
                 f"{run.stage.capitalize()} did not produce all required outputs"
             )
+    except Stopped:
+        run.status = "stopped"
+        save_run(directory, run)
+        return
     except Exception as exc:
         # Our boundary errors carry safe context; unexpected error messages may contain data.
         run.error = (
@@ -308,5 +409,5 @@ def run_agent(
         )
         save_run(directory, run)
         raise
-    run.status = "complete"
+    run.status = "waiting" if run.waiting else "complete"
     save_run(directory, run)
