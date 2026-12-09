@@ -29,6 +29,8 @@ class Node {
     node.parentElement = this;
     this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, node);
   }
+  showModal() { this.open = true; }
+  close() { this.open = false; if (this.onclose) this.onclose(); }
   setAttribute(key, value) { this.attributes[key] = value; }
   closest(tags) {
     return tags.split(',').includes(this.tagName.toLowerCase()) ? this : this.parentElement?.closest(tags);

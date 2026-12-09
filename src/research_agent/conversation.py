@@ -27,9 +27,9 @@ def database(directory: Path) -> Iterator[sqlite3.Connection]:
         yield connection
 
 
-def submit(directory: Path, message: Message) -> None:
+def submit(directory: Path, message: Message) -> bool:
     with database(directory) as connection:
-        connection.execute(
+        inserted = connection.execute(
             "INSERT OR IGNORE INTO messages(id,text) VALUES (?,?)",
             (message.id, message.text),
         )
@@ -38,6 +38,7 @@ def submit(directory: Path, message: Message) -> None:
         ).fetchone()
         if row[0] != message.text:
             raise ValueError("Message ID already used with different text")
+        return inserted.rowcount == 1
 
 
 def messages(directory: Path) -> list[dict[str, JsonValue]]:

@@ -103,6 +103,24 @@ def run_lock(directory: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def trash_directory(root: Path) -> Path:
+    """A sibling of runs/, never a location served as an active run."""
+    return local_path(root.parent, "trash")
+
+
+def move_run(source_root: Path, destination_root: Path, run_id: str) -> None:
+    """Move the whole directory under its writer lock; never overwrite saved data."""
+    source = run_directory(source_root, run_id)
+    destination = run_directory(destination_root, run_id)
+    if not local_path(source, "run.json").is_file():
+        raise ValueError("Unknown run")
+    with run_lock(source):
+        if destination.exists():
+            raise ValueError("A run with this ID already exists at the destination")
+        destination_root.mkdir(parents=True, exist_ok=True)
+        source.rename(destination)
+
+
 def firecrawl_counts(directory: Path) -> FirecrawlCounts:
     if not local_path(directory, "debug/firecrawl-counts.json").exists():
         return FirecrawlCounts()

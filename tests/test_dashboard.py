@@ -134,10 +134,16 @@ def test_markdown_profile_renders_structure_without_executable_html(
 
 def test_continuation_endpoint_checks_origin_request_and_allowances(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from research_agent.models import ContinuationRequest
     from research_agent.storage import read_json, save_run
+    from research_agent.workspace import Workspace
 
+    approvals = []
+    monkeypatch.setattr(
+        Workspace, "approved", lambda self, run_id: approvals.append(run_id)
+    )
     directory, run, _, _ = setup_run(tmp_path)
     run.continuation = ContinuationRequest(
         request_id="request-1",
@@ -182,6 +188,7 @@ def test_continuation_endpoint_checks_origin_request_and_allowances(
                 assert response.status == expected
                 response.read()
             assert read_json(directory, "continuation-decision.json") == decision
+            assert approvals == [run.run_id] * 3
             # Dashboard only records the decision; the runner owns allowances.
             assert (
                 read_json(directory, "run.json")["settings"]["max_model_calls"]

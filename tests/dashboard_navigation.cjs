@@ -1,14 +1,14 @@
 // Navigation is a view over independent runs; hidden history must stay reachable.
 const assert = require('node:assert/strict');
-const { createDOM } = require('./frontend_dom.cjs');
+const { createDOM, createStorage } = require('./frontend_dom.cjs');
 (async () => {
   const { createNavigation } = await import('../src/research_agent/static/navigation.js');
   const { createKnowledge } = await import('../src/research_agent/static/knowledge.js');
   const { document, nodes } = createDOM();
-  const navigation = createNavigation({ document, post: async () => {}, showError: error => { throw error; }, selectRun: () => {} });
+  const navigation = createNavigation({ document, storage: createStorage(), fetchJSON: async () => ({runs: []}), onDeleted: () => {}, post: async () => {}, showError: error => { throw error; }, selectRun: () => {} });
   const knowledge = createKnowledge({ document, fetchJSON: async () => ({}), showError: error => { throw error; }, showKnowledge: () => {} });
   navigation.render([
-    {id:'first',company:'Same company',product:'Product A',created:1000,status:'complete'},
+    {id:'first',company:'Same company',product:'Product A',created:1000,status:'incomplete',active:true},
     {id:'second',company:'Same company',product:'Product B',created:2000,status:'stopped'},
     {id:'legacy',company:'Older research',product:'Saved run',status:'unknown'}
   ], 'second');
@@ -21,6 +21,7 @@ const { createDOM } = require('./frontend_dom.cjs');
   assert.equal(runs[0].children[0].textContent, 'Product B');
   assert.equal(runs[0].attributes['aria-current'], 'true');
   assert.equal(runs[1].children[0].textContent, 'Product A');
+  assert.ok(runs[1].children[1].textContent.endsWith('Working'));
   assert.ok(runs[0].title.includes('second'), 'technical ID stays accessible');
   let documents = nodes.documents.children.filter(n => n.className === 'document-link');
   assert.equal(documents.length, 4);
@@ -97,7 +98,6 @@ const { createDOM } = require('./frontend_dom.cjs');
   assert.equal(nodes.documents.children.filter(n => n.className === 'document-link').length, 1);
 
   const { createChat } = await import('../src/research_agent/static/chat.js');
-  const { createStorage } = require('./frontend_dom.cjs');
   const opened = [];
   const chat = createChat({ document, storage: createStorage(), post: async () => {},
     showError: error => { throw error; }, isVisible: () => true, citations: () => {},
@@ -116,7 +116,66 @@ const { createDOM } = require('./frontend_dom.cjs');
   chat.render({ run: { version: 3, status: 'waiting' }, compatibility_message: 'Historical run is view-only' });
   assert.equal(nodes.message.disabled, true);
   assert.equal(nodes.send.disabled, true);
-  assert.equal(nodes.resume.disabled, true);
+  assert.equal(nodes.stop.hidden, true);
   assert.equal(nodes.delivery.textContent, 'Historical run is view-only');
+  // Sidebar preference is independent of run/view selection and survives reload.
+  const preferences = new Map([['research-draft:A', 'Keep this draft']]);
+  const sent = [], deleted = [], selectedRuns = [], loads = [];
+  function navigationBrowser() {
+    const dom = createDOM();
+    const nav = createNavigation({
+      document: dom.document, storage: createStorage(preferences),
+      fetchJSON: url => new Promise(resolve => loads.push({ url, resolve })),
+      post: (action, body, id) => new Promise((resolve, reject) => sent.push({ action, body, id, resolve, reject })),
+      showError: error => { throw error; }, selectRun: id => selectedRuns.push(id),
+      onDeleted: id => deleted.push(id),
+    });
+    return { ...dom, nav };
+  }
+  let shell = navigationBrowser();
+  shell.nodes['toggle-sidebar'].onclick();
+  assert.equal(shell.nodes.sidebar.hidden, true);
+  assert.equal(shell.nodes.workspace.dataset.sidebarCollapsed, 'true');
+  assert.equal(shell.nodes['toggle-sidebar'].attributes['aria-expanded'], 'false');
+  assert.equal(shell.nodes['toggle-sidebar'].attributes['aria-label'], 'Show sidebar');
+  shell = navigationBrowser();
+  assert.equal(shell.nodes.sidebar.hidden, true);
+  shell.nodes['toggle-sidebar'].onclick();
+  assert.equal(shell.nodes.sidebar.hidden, false);
+  assert.equal(preferences.get('research-draft:A'), 'Keep this draft');
+  shell.nav.render([{ id: 'A', company: 'First', product: 'Alpha' }], 'A', {company:'First',product:'Alpha'});
+  shell.nodes['delete-run'].disabled = false;
+  shell.nodes['delete-run'].onclick();
+  assert.ok(shell.nodes['delete-description'].textContent.includes('First · Alpha · A'));
+  shell.nodes['cancel-delete'].onclick();
+  await shell.nodes['confirm-delete'].onclick();
+  assert.equal(sent.length, 0, 'cancelled confirmation cannot delete');
+  shell.nodes['delete-run'].onclick();
+  shell.nav.render([{ id: 'B', company: 'Second' }], 'B');
+  const deleting = shell.nodes['confirm-delete'].onclick();
+  await shell.nodes['confirm-delete'].onclick();
+  assert.equal(sent.length, 1, 'double confirmation sends only once');
+  assert.equal(sent[0].id, 'A', 'selection changes never retarget deletion');
+  assert.deepEqual(sent[0].body, {confirm:'A'});
+  sent.shift().resolve(); await deleting;
+  assert.deepEqual(deleted, ['A']);
+  assert.equal(shell.nodes['delete-dialog'].open, false);
+  shell.nodes['delete-run'].onclick();
+  const rejected = shell.nodes['confirm-delete'].onclick();
+  sent.shift().reject(Error('Run is active')); await rejected;
+  assert.equal(shell.nodes['delete-dialog'].open, true);
+  assert.equal(shell.nodes['delete-error'].textContent, 'Run is active');
+  assert.deepEqual(deleted, ['A']);
+  shell.nodes['cancel-delete'].onclick();
+  const opening = shell.nodes['open-trash'].onclick();
+  assert.equal(loads[0].url, '/api/trash');
+  loads.shift().resolve({runs:[{id:'A',company:'First',product:'Alpha'}]}); await opening;
+  const restoring = shell.nodes['trash-list'].children[0].children[1].onclick();
+  assert.equal(sent[0].action, 'restore');
+  assert.equal(sent[0].id, 'A');
+  sent.shift().resolve(); await restoring;
+  assert.deepEqual(selectedRuns, ['A']);
+  assert.equal(shell.nodes['trash-dialog'].open, false);
+  assert.equal(preferences.get('research-draft:A'), 'Keep this draft');
   console.log('Dashboard navigation regression passed: independent runs, selection, history, filtering, citations and stale-document rejection.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

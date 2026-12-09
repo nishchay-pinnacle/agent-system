@@ -31,6 +31,21 @@ def editable_document(name: str) -> bool:
     )
 
 
+def profile_is_complete(directory: Path) -> bool:
+    """Completion belongs to a document revision, not an execution session."""
+    path = local_path(directory, "research/completion.json")
+    profile = local_path(directory, "profile.md")
+    if not path.is_file() or not profile.is_file():
+        return False
+    completion = read_json(directory, "research/completion.json")
+    content = profile.read_bytes()
+    return bool(
+        content.strip()
+        and completion.get("reason")
+        and completion.get("profile_revision") == hashlib.sha256(content).hexdigest()
+    )
+
+
 class ResearchArtifacts:
     def __init__(self, sources: Sources) -> None:
         self.sources = sources
@@ -100,17 +115,7 @@ class ResearchArtifacts:
         return self.revision("profile.md")
 
     def complete(self) -> bool:
-        path = local_path(self.directory, "research/completion.json")
-        if not path.exists():
-            return False
-        completion = read_json(self.directory, "research/completion.json")
-        run = self.sources.run
-        return bool(
-            run
-            and completion.get("interaction") == run.interaction
-            and completion.get("reason")
-            and completion.get("profile_revision") == self.validate_profile()
-        )
+        return profile_is_complete(self.directory)
 
     def finish_research(
         self, profile: str, reason: str, unresolved_gaps: list[str]
@@ -131,7 +136,7 @@ class ResearchArtifacts:
                 "profile": profile,
                 "profile_revision": revision,
                 "reason": reason,
-                "unresolved_gaps": unresolved_gaps,
+                "unresolved_gaps": list(unresolved_gaps),
                 "interaction": run.interaction,
             },
         )
@@ -140,4 +145,6 @@ class ResearchArtifacts:
             "revision": revision,
             "completion": "research/completion.json",
             "finished": True,
+            "summary": reason,
+            "unresolved_gaps": list(unresolved_gaps),
         }

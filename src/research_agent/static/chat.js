@@ -111,22 +111,21 @@ export function createChat({
     $('chat-empty').hidden = !!$('events').children.length;
     const saved = snapshot.run;
     if (!saved) {
-      $('resume').hidden = $('stop').hidden = true;
+      $('stop').hidden = true;
       $('continuation').replaceChildren();
       return;
     }
-    $('resume').hidden = !!snapshot.active;
-    $('stop').hidden = !snapshot.active;
+    $('stop').hidden = !snapshot.active || viewOnly;
     $('stop').disabled = !!snapshot.stopping;
-    $('resume').disabled = viewOnly || saved.continuation?.status === 'pending';
-    $('resume').textContent = saved.status === 'complete' ? 'Follow up' : 'Resume';
     $('delivery').textContent = viewOnly
       ? (snapshot.compatibility_message || 'Historical run is view-only. Start a new product-research run.')
       : snapshot.active
       ? (snapshot.stopping ? 'Stopping after the current call. Progress is saved.' : 'Queued messages reach the next model request, not the call in progress.')
-      : saved.status === 'waiting' ? 'Reply to continue. Your answer is saved before execution resumes.'
-      : saved.status === 'complete' ? 'Send your message, then choose Follow up to continue.'
-      : 'Messages are saved. Choose Resume when you are ready to continue.';
+      : saved.error ? saved.error + ' Your next message can retry; budgets still apply.'
+      : saved.continuation?.status === 'pending' ? 'Allowance approval is required. Sending a message does not approve more budget.'
+      : snapshot.stopping || saved.status === 'stopped' ? 'Stopped. Send a message to continue or ask about saved work.'
+      : saved.status === 'waiting' ? 'Reply to continue. Your answer is saved before execution starts.'
+      : 'Send a message to ask a question or continue research.';
     for (const message of snapshot.messages || []) {
       let node = $('message-' + message.id);
       if (!node) {
@@ -186,7 +185,6 @@ export function createChat({
       $('send').textContent = 'Send ↑';
     }
   };
-  $('resume').onclick = () => post('resume', {}, run).catch(showError);
   $('stop').onclick = () => post('stop', {}, run).catch(showError);
 
   return { selectRun, render, update };

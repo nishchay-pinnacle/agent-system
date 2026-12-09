@@ -23,6 +23,14 @@ messages and expandable activity; Knowledge holds documents, source evidence, an
 prior document versions. Runs remain independent even when grouped under one company.
 Starting/resuming research makes paid provider calls. Viewing saved work does not.
 
+Use the sidebar icon beside the company heading to hide/show the entire sidebar;
+the choice persists in this browser. **Delete run** asks for confirmation and moves
+an inactive run into `data/trash/` (beside `runs/` for a custom data root). All documents,
+sources, conversations, and checkpoints are preserved. Open **Trash** in the sidebar
+and choose **Restore** to bring it back without starting execution. Stop active runs
+and wait before deleting; runs locked by another process cannot be moved. Historical
+view-only runs can also be moved to Trash and restored. There is no permanent-delete action.
+
 CLI execution uses the same runtime:
 
 ```bash
@@ -51,7 +59,8 @@ and `--orientation-only` option are retired; new runs have one continuous workfl
 - `list_documents`, `read_document`, `write_document`: discover durable material,
   read documents or saved source evidence, and replace `profile.md` or Markdown
   files inside `artifacts/`. Writes validate citations and preserve prior versions.
-- `wait_for_operator`: ask a question or pause after answering conversationally.
+- `wait_for_operator`: ask for needed operator input and pause. Ordinary answers
+  can end with assistant text alone, without a tool call.
 - `request_continuation`: ask for explicit additional model calls/page attempts.
 - `finish_research`: identify saved `profile.md`, explain why it serves the purpose,
   and record consequential unresolved gaps. Completion binds to that profile revision.
@@ -78,15 +87,25 @@ request boundary. A message submitted during a call has not reached that call.
 Retry IDs survive refresh, and successful sends do not erase newer drafts. Activity
 and citations remain available while polling; full document bodies load on opening.
 
-Replies to an agent waiting for clarification resume it automatically, including at
-worker retirement. Stopped/completed runs require **Resume**/**Follow up** explicitly.
-Follow-ups retain prior conversation and completed work; answers can use saved
-material without scraping or rewriting. Further research finishes explicitly again.
+**Send** starts execution from idle, waiting, stopped, or completed states, using the
+saved conversation and research. While working, messages enter the next model request.
+There is no separate Resume/Follow up button. Ask “continue researching” to continue,
+or “explain what you found; don't continue researching” for an answer-only turn.
+The CLI `resume` command remains available.
 
-**Stop** takes effect before the next model/tool action or while awaiting budget
-approval. It cannot cancel or reverse a provider call already running. Progress is
-saved. Browser refresh/closure does not own backend workers. Application restart
-starts no paid work; resume interrupted work explicitly. One writer holds each run.
+Execution shows **Working**, **Waiting for your reply**, or **Idle**, with stopping,
+interrupted, and error details when relevant. Research completion is separate: asking
+a question keeps the profile completed. Editing the profile makes the earlier completion
+apply only to its prior revision until explicitly finished again. A text-only answer
+ends execution without marking unfinished research complete. Progress text accompanies
+a tool action to continue work; explicit completion shows its summary and gaps in Chat.
+
+**Stop** prevents the next model/tool action and interrupts budget waiting. It cannot
+cancel an in-flight provider call. Earlier queued messages remain saved but do not
+restart execution; a genuinely new message sent afterward starts again once the
+worker safely exits. Duplicate message retries never start another execution.
+Browser refresh/closure does not own workers, and server restart starts no paid work.
+Send a new message or use CLI resume to continue interrupted work explicitly.
 
 Continuation decisions appear in Chat. Approvals add to call/page ceilings; CLI
 resume overrides set total ceilings. Byte and output limits are separate. The
@@ -122,7 +141,12 @@ Versions 1–3 are **view-only**: profiles, sources, conversation, and historica
 No old checkpoints, sources, or conversations are migrated or reset. Older
 installations may contain `data/jobs/`; preserve it. Current code uses `data/runs/`.
 
-`system.md` and `user.json` freeze the run instructions/inputs. `checkpoints.sqlite`
+`system.md` and `user.json` freeze the run instructions/inputs. Existing version-4
+runs keep their original prompts, including any older communication instructions.
+The new Send/Stop and text-only execution support also works with their checkpoints,
+but create a fresh run to test the updated agent instructions. No prompts are overwritten.
+New interaction checkpoints carry forward history; outstanding interrupted calls receive
+an explicit interruption result before new operator instructions are considered. `checkpoints.sqlite`
 stores transcript references. Required response/tool/budget records still live under
 `debug/`; they are not disposable diagnostics. Per-call and per-turn request copies
 remain intentionally unconsolidated. `conversation/inbox.sqlite` records durable

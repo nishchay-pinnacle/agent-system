@@ -140,17 +140,12 @@ def test_completed_followup_answer_then_research_preserves_outputs(
                             }
                         ],
                     },
-                    {
-                        "type": "function_call",
-                        "name": "wait_for_operator",
-                        "arguments": '{"question":"Anything else?"}',
-                        "call_id": "answer-wait",
-                    },
                 ],
             }
 
     run_agent(directory, run, Answer(), tools)
-    assert run.status == "waiting" and run.interaction == 1
+    assert run.status == "complete" and run.interaction == 1
+    assert state(directory)["research_complete"] is True
     assert (directory / "research/completion.json").read_bytes() == completion
     assert (directory / "profile.md").read_bytes() == old
     submit(directory, Message(id="followup", text="Update the profile"))
@@ -241,6 +236,7 @@ def test_worker_exclusion_stop_and_restart_do_not_start_paid_work(
 
 def test_http_messages_documents_and_local_access_without_binding(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import io
     import json
@@ -268,6 +264,12 @@ def test_http_messages_documents_and_local_access_without_binding(
         name
         for name in artifact_names(directory)
         if name.startswith(version_directory(nested) + "/")
+    )
+    from research_agent.workspace import Workspace
+
+    launches = []
+    monkeypatch.setattr(
+        Workspace, "_launch_locked", lambda self, path: launches.append(path)
     )
     handler_type = handler(tmp_path, run.run_id)
 
@@ -302,6 +304,7 @@ def test_http_messages_documents_and_local_access_without_binding(
             "/api/message", {"id": "one", "text": "Hello"}
         )
         assert len(messages(directory)) == 1
+        assert launches == [directory]
         assert b"403 Forbidden" in request(
             "/api/message", {"id": "two", "text": "No"}, "http://attacker.test"
         )
@@ -419,17 +422,3 @@ def test_reply_at_waiting_exit_reaches_next_request(
     assert messages(directory)[0]["request"] == baseline_calls + 2
     assert len(model.requests) == baseline_calls + 2
     assert read_json(directory, "run.json")["stage"] == "product_research"
-
-
-@pytest.mark.parametrize("status", ["stopped", "complete", "incomplete"])
-def test_message_preserves_manual_resume(tmp_path: Path, status: str) -> None:
-    from research_agent.workspace import Workspace
-
-    directory, run, _, _ = setup_run(tmp_path)
-    run.status = status
-    save_run(directory, run)
-    manager = Workspace(tmp_path)
-    manager.receive(run.run_id, Message(id="later", text="Follow up later"))
-    assert messages(directory)[0]["request"] is None
-    assert not manager.workers
-    assert read_json(directory, "run.json")["status"] == status

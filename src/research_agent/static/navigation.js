@@ -1,11 +1,13 @@
 export function statusLabel(status) {
   return ({
-    complete: 'Completed', waiting: 'Waiting for you', incomplete: 'Paused / interrupted',
-    stopped: 'Stopped', failed: 'Failed',
+    complete: 'Idle', idle: 'Idle', waiting: 'Waiting for your reply', incomplete: 'Idle · Incomplete / interrupted',
+    stopped: 'Idle · Stopped', failed: 'Idle · Error', awaiting_continuation: 'Waiting for your reply · Budget approval',
   })[status] || status || 'Saved';
 }
 
-export function createNavigation({ document, post, showError, selectRun }) {
+export function createNavigation({
+  document, storage, fetchJSON, post, showError, selectRun, onDeleted,
+}) {
   const $ = id => document.getElementById(id);
   function el(tag, text) {
     const node = document.createElement(tag);
@@ -13,6 +15,86 @@ export function createNavigation({ document, post, showError, selectRun }) {
     return node;
   }
   let signature = '', selected = '', inputs;
+
+  let deletion = null, deleting = false, trashGeneration = 0;
+  let collapsed = storage.getItem('research-sidebar-collapsed') === 'true';
+
+  function renderSidebar() {
+    $('workspace').dataset.sidebarCollapsed = String(collapsed);
+    $('sidebar').hidden = collapsed;
+    $('toggle-sidebar').setAttribute('aria-expanded', String(!collapsed));
+    $('toggle-sidebar').setAttribute('aria-label', collapsed ? 'Show sidebar' : 'Hide sidebar');
+    $('toggle-sidebar').title = collapsed ? 'Show sidebar' : 'Hide sidebar';
+  }
+  $('toggle-sidebar').onclick = () => {
+    collapsed = !collapsed;
+    storage.setItem('research-sidebar-collapsed', String(collapsed));
+    renderSidebar();
+  };
+  renderSidebar();
+
+  $('delete-run').onclick = () => {
+    if (!selected || $('delete-run').disabled) return;
+    // Capture identity now: polling or selection changes cannot retarget confirmation.
+    deletion = selected;
+    $('delete-description').textContent = [inputs?.company, inputs?.product, deletion].filter(Boolean).join(' · ');
+    $('delete-error').textContent = '';
+    $('delete-dialog').showModal();
+  };
+  $('cancel-delete').onclick = () => $('delete-dialog').close();
+  $('delete-dialog').onclose = () => { deletion = null; };
+  $('confirm-delete').onclick = async () => {
+    if (!deletion || deleting) return;
+    const target = deletion;
+    deleting = true;
+    $('confirm-delete').disabled = true;
+    try {
+      await post('delete', { confirm: target }, target);
+      onDeleted(target);
+      $('delete-dialog').close();
+    } catch (error) {
+      $('delete-error').textContent = error.message;
+    } finally {
+      deleting = false;
+      $('confirm-delete').disabled = false;
+    }
+  };
+
+  $('open-trash').onclick = async () => {
+    const current = ++trashGeneration;
+    $('trash-error').textContent = '';
+    $('trash-list').replaceChildren(el('p', 'Loading…'));
+    $('trash-dialog').showModal();
+    try {
+      const result = await fetchJSON('/api/trash');
+      if (current !== trashGeneration) return;
+      $('trash-list').replaceChildren();
+      if (!result.runs.length) $('trash-list').append(el('p', 'Trash is empty.'));
+      for (const entry of result.runs) {
+        const row = el('div'), label = el('p'), restore = el('button', 'Restore');
+        row.className = 'trash-entry';
+        label.append(el('strong', entry.company + ' · ' + entry.product), el('small', entry.id));
+        restore.setAttribute('aria-label', 'Restore ' + entry.company + ' · ' + entry.product + ' · ' + entry.id);
+        restore.onclick = async () => {
+          restore.disabled = true;
+          try {
+            await post('restore', {}, entry.id);
+            selectRun(entry.id);
+            $('trash-dialog').close();
+            trashGeneration++;
+          } catch (error) {
+            $('trash-error').textContent = error.message;
+            restore.disabled = false;
+          }
+        };
+        row.append(label, restore);
+        $('trash-list').append(row);
+      }
+    } catch (error) {
+      if (current === trashGeneration) $('trash-error').textContent = error.message;
+    }
+  };
+  $('close-trash').onclick = () => { trashGeneration++; $('trash-dialog').close(); };
 
   function startResearch(company = '', url = '') {
     const form = $('start-form');
@@ -50,7 +132,8 @@ export function createNavigation({ document, post, showError, selectRun }) {
         const date = entry.created
           ? new Date(entry.created * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
           : 'Saved run';
-        button.append(el('strong', entry.product || 'Research run'), el('small', date + ' · ' + statusLabel(entry.status)));
+        const status = entry.active && entry.status !== 'awaiting_continuation' ? 'Working' : statusLabel(entry.status);
+        button.append(el('strong', entry.product || 'Research run'), el('small', date + ' · ' + status));
         button.onclick = () => selectRun(entry.id);
         group.append(button);
       }

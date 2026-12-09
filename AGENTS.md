@@ -14,14 +14,17 @@ No mandatory orientation, question index, question tracking, closure gate, site 
 or separate subject-matter deliverable. Completion references a saved profile revision,
 a sufficient-understanding explanation, and consequential unresolved gaps.
 
-Keep the single-agent loop and exactly one tool call per response. Retain full history
+Keep the single-agent loop and at most one tool call per response; text-only answers end execution. Retain full history
 without compaction or truncation. Public HTML URLs may be read without prior index/link
 membership; preserve public-address/redirect checks and source integrity. No general
 web search, PDF/media processing, subagents, queues, services, or memory framework.
 
 The local Chat/Knowledge workspace remains lightweight. workspace.py owns worker
 threads; conversation.py owns durable message delivery. Preserve the worker-retirement
-race fix, safe-boundary Stop, and manual resume of stopped/completed runs. Application
+race fix and safe-boundary Stop. New messages start inactive runs; duplicate receipts
+do not. Stop wins over earlier queued messages; later new sends can restart only after
+the old worker exits. Keep research completion bound to the profile revision, separate
+from execution. Frozen prompts are never silently overwritten. Application
 restart must never launch paid work. One unified call ceiling and page-fetch ceiling
 apply to each run; continuation adds approved allowances and CLI overrides set totals.
 

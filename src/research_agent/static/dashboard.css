@@ -1002,3 +1002,61 @@ dialog::backdrop {
   font-size: 16px;
   margin-top: 24px;
 }
+
+/* Shell controls stay available when the campaign sidebar is hidden. */
+body[data-sidebar-collapsed="true"] {
+  grid-template-columns: minmax(0,1fr);
+}
+
+#toggle-sidebar {
+  display: flex;
+  flex-shrink: 0;
+  padding: 6px;
+  color: var(--muted);
+}
+
+#delete-run,.trash-link {
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.trash-link {
+  text-align: left;
+  margin-top: 8px;
+}
+
+#delete-dialog .buttons {
+  justify-content: flex-end;
+}
+
+#delete-description {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+#delete-error,#trash-error {
+  color: var(--accent);
+}
+
+.trash-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.trash-entry p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.trash-entry small {
+  display: block;
+}
+
+#close-trash {
+  margin-top: 16px;
+}

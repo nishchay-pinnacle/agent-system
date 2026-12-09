@@ -68,5 +68,48 @@ const state = company => ({ run: { version: 4, stage: 'product_research', resear
   await respond('/api/state?run=A', state('Q4'));
   await respond('/api/events?run=A&offset=300', { events: [], offset: 300 });
   assert.equal(nodes.activity.scrollTop, 900, 'follow only when already near the bottom');
+  for (const [extra, label] of [
+    [{ active: true }, 'Working'],
+    [{ active: true, stopping: true }, 'Working · Stopping…'],
+    [{ run: { status: 'waiting' } }, 'Waiting for your reply'],
+    [{ run: { status: 'idle' } }, 'Idle'],
+    [{ run: { status: 'complete' }, research_complete: true }, 'Idle'],
+    [{ run: { status: 'stopped' } }, 'Idle · Stopped'],
+    [{ run: { status: 'incomplete', error: 'Provider unavailable' } }, 'Idle · Error'],
+  ]) {
+    const base = state('Q4');
+    const snapshot = { ...base, ...extra, run: { ...base.run, ...extra.run } };
+    timers.shift()(); await respond('/api/runs', { runs: ['A', 'B'] });
+    await respond('/api/state?run=A', snapshot);
+    await respond('/api/events?run=A&offset=300', { events: [], offset: 300 });
+    assert.equal(nodes.status.textContent, label);
+    assert.equal(nodes['delete-run'].disabled, !!extra.active);
+    assert.equal(nodes.metrics.textContent.includes('Profile completed'), !!extra.research_complete);
+  }
+  // A response from before deletion cannot resurrect the removed selection.
+  timers.shift()();
+  nodes['delete-run'].onclick();
+  const removingA = nodes['confirm-delete'].onclick();
+  assert.equal(pending.length, 2, 'mutation may overlap the single polling request');
+  const deleteA = pending.pop();
+  assert.equal(deleteA.url, '/api/delete?run=A');
+  deleteA.resolve({ ok: true, status: 204 }); await removingA;
+  await respond('/api/runs', { runs: ['A', 'B'], selected: 'A' });
+  await respond('/api/state?run=B', state('Remaining B'));
+  await respond('/api/events?run=B&offset=0', { events: [], offset: 0 });
+  assert.equal(nodes.title.textContent, 'Remaining B');
+  timers.shift()(); await respond('/api/runs', { runs: ['B'] });
+  nodes['delete-run'].onclick();
+  const removingB = nodes['confirm-delete'].onclick();
+  const deleteB = pending.pop();
+  assert.equal(deleteB.url, '/api/delete?run=B');
+  deleteB.resolve({ ok: true, status: 204 }); await removingB;
+  pending.shift().resolve({ ok: false, status: 400 }); await flush();
+  assert.equal(nodes.title.textContent, 'Research workspace');
+  assert.equal(nodes.error.textContent, '', 'stale removed-run errors must be ignored');
+  assert.equal(nodes.events.children.length, 0);
+  assert.equal(nodes['delete-run'].disabled, true);
+  timers.shift()(); await respond('/api/runs', { runs: [], selected: 'B' });
+  assert.equal(pending.length, 0, 'a deleted server-selected run must not be reopened');
   console.log('Dashboard polling regression passed: serialized requests, stable cursor, stale-run rejection, expanded activity, scroll and error recovery.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

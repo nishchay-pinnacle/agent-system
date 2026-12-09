@@ -8,17 +8,18 @@
   <link href="/dashboard.css" rel="stylesheet">
   <script type="module" src="/dashboard.js"></script>
 </head>
-<body>
-  <aside class="sidebar" aria-label="Campaigns">
+<body id="workspace">
+  <aside id="sidebar" class="sidebar" aria-label="Campaigns">
     <div class="brand"><span class="brand-mark">r.</span> Research <small>WORKSPACE</small></div>
     <button id="new" class="new-research">＋ New research</button>
     <div class="sidebar-label">CAMPAIGNS</div>
     <nav id="campaigns" aria-label="Research runs"><p class="empty">Loading campaigns…</p></nav>
+    <button id="open-trash" class="trash-link">Trash</button>
     <footer>Local workspace <span>•</span> Saved on this device</footer>
   </aside>
   <main>
     <header class="main-header">
-      <div class="heading"><h1 id="title">Research workspace</h1><span id="status" role="status">No run selected</span></div>
+      <div class="heading"><button id="toggle-sidebar" type="button" aria-label="Hide sidebar" title="Hide sidebar" aria-controls="sidebar" aria-expanded="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><h1 id="title">Research workspace</h1><span id="status" role="status">No run selected</span><button id="delete-run" type="button" disabled>Delete run</button></div>
       <p id="scope">Your research, in one place</p>
       <div class="header-bottom">
         <nav class="tabs" aria-label="Workspace views">
@@ -38,7 +39,7 @@
       <form id="composer">
         <label class="sr-only" for="message">Message the research agent</label>
         <textarea id="message" rows="2" placeholder="Ask a question or guide the research…" required></textarea>
-        <div class="composer-actions"><small id="delivery">Messages are saved before delivery.</small><div class="buttons"><button type="button" id="stop">Stop</button><button type="button" id="resume">Resume</button><button id="send" class="primary">Send <span aria-hidden="true">↑</span></button></div></div>
+        <div class="composer-actions"><small id="delivery">Messages are saved before delivery.</small><div class="buttons"><button type="button" id="stop">Stop</button><button id="send" class="primary">Send <span aria-hidden="true">↑</span></button></div></div>
       </form>
     </section>
     <section id="knowledge" hidden aria-label="Knowledge">
@@ -46,6 +47,20 @@
       <article id="document" tabindex="0"><div class="empty-document"><span class="eyebrow">KNOWLEDGE</span><h2>Open a document</h2><p>Artifacts and saved sources appear here as research progresses.</p></div></article>
     </section>
   </main>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <h2 id="delete-title">Delete this run?</h2>
+    <p id="delete-description"></p>
+    <p>The entire run moves to Trash, including its conversation, sources, documents, and checkpoints. You can restore it later.</p>
+    <p id="delete-error" role="alert"></p>
+    <div class="buttons"><button id="cancel-delete" type="button" autofocus>Cancel</button><button id="confirm-delete" type="button">Move to Trash</button></div>
+  </dialog>
+  <dialog id="trash-dialog" aria-labelledby="trash-title">
+    <h2 id="trash-title">Trash</h2>
+    <p>Restore a run to return it to the workspace. Restoring never starts research.</p>
+    <div id="trash-list"></div>
+    <p id="trash-error" role="alert"></p>
+    <button id="close-trash" type="button" autofocus>Close</button>
+  </dialog>
   <dialog id="start">
    <form id="start-form">
     <h2>

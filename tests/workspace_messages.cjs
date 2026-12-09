@@ -53,5 +53,40 @@ function browser() {
   b.pending.shift().resolve({ok:true,status:204});await next;
   assert.equal(storage.get('research-draft:A'),'Even newer draft in another tab');
   assert.equal(b.nodes.message.value,'Draft for B');
+  // Send is the sole start action in every executable state; Stop is active-only.
+  b = browser(); b.chat.selectRun('A');
+  assert.equal(b.nodes.resume, undefined, 'no separate Resume/Follow up control');
+  for (const status of ['idle', 'waiting', 'stopped', 'complete', 'incomplete']) {
+    b.chat.render({ run: { version: 4, status }, active: false, stopping: status === 'stopped' });
+    assert.equal(b.nodes.send.disabled, false);
+    assert.equal(b.nodes.message.disabled, false);
+    assert.equal(b.nodes.stop.hidden, true);
+    assert.ok(!b.nodes.delivery.textContent.includes('Choose Resume'));
+    b.nodes.message.value = 'Send from ' + status;
+    b.nodes.message.oninput();
+    const sent = b.nodes.composer.onsubmit({ preventDefault() {} });
+    assert.equal(b.pending[0].url, '/api/message?run=A');
+    b.pending.shift().resolve({ status: 204 }); await sent;
+  }
+  b.chat.render({ run: { version: 4, status: 'incomplete' }, active: true });
+  assert.equal(b.nodes.send.disabled, false);
+  assert.equal(b.nodes.stop.hidden, false);
+  assert.equal(b.nodes.stop.disabled, false);
+  assert.ok(b.nodes.delivery.textContent.includes('next model request'));
+  const stopping = b.nodes.stop.onclick();
+  assert.equal(b.pending[0].url, '/api/stop?run=A');
+  b.pending.shift().resolve({ status: 204 }); await stopping;
+  b.chat.render({ run: { version: 4, status: 'stopped' }, active: true, stopping: true });
+  assert.equal(b.nodes.stop.disabled, true);
+  assert.equal(b.nodes.send.disabled, false, 'new post-Stop message requests a restart');
+  b.chat.render({ run: { version: 4, status: 'incomplete', error: 'Provider unavailable' } });
+  assert.ok(b.nodes.delivery.textContent.includes('Provider unavailable'));
+  b.chat.render({ run: { version: 4, status: 'incomplete', continuation: { status: 'pending' } } });
+  assert.equal(b.nodes.send.disabled, false);
+  assert.ok(b.nodes.delivery.textContent.includes('does not approve'));
+  b.chat.render({ run: { version: 3, status: 'complete' }, execution_compatible: false });
+  assert.equal(b.nodes.send.disabled, true);
+  assert.equal(b.nodes.message.disabled, true);
+  assert.equal(b.nodes.stop.hidden, true);
   console.log('Workspace message regression passed: run attribution, draft retention, retry identity and reload.');
 })().catch(error => {console.error(error);process.exitCode=1;});

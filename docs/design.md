@@ -8,8 +8,9 @@ matter stage or required additional artifact exists.
 
 ## Runtime and tools
 
-`agent.py` retains the single model → tool LangGraph loop, exactly one tool call per
-response, and optional assistant text. `requests.py` assembles full history and tool
+`agent.py` retains the single model → tool LangGraph loop, at most one tool call per
+response, and ordinary assistant text. Text-only answers end the conversational turn;
+text alongside a tool action continues work. `requests.py` assembles full history and tool
 schemas; `providers.py` wraps the existing SDKs. `lifecycle.py` freezes instructions
 and applies explicit continuation decisions. The orientation handoff is removed.
 
@@ -49,8 +50,9 @@ explanation, unresolved gaps, and the interaction number. Validation checks a no
 profile and valid saved-source references, with no semantic evaluator, required
 headings, fixed citation count, index prerequisite, or question-closure requirement.
 Completion does not resubmit or rewrite the profile. Budget exhaustion and failure
-leave work incomplete. Runtime termination depends on the current tool result's
-explicit finish, not the mere existence of an earlier completion file.
+leave unfinished research incomplete. Explicit finish returns a summary and gaps
+that the runtime displays directly in Chat. Text-only answers end execution without
+finishing research; earlier completion records cannot terminate a new interaction.
 
 ## Conversation, recovery, and compatibility
 
@@ -65,7 +67,9 @@ Saved responses/results/captures are replayed after interruption. A crash betwee
 external call and its persisted result can repeat that call: checkpoints cannot make
 external execution exactly-once. Document writes and completion are individually
 atomic; an interruption before a tool-result checkpoint safely repeats the write.
-Completion records must match both the saved profile revision and current interaction.
+Completion records match the saved profile revision regardless of later conversations.
+The interaction number records provenance, not validity. Editing profile.md leaves
+the earlier completion and document version intact but marks current research incomplete.
 
 conversation/inbox.sqlite commits messages before acknowledgement and deduplicates
 client retry IDs. Ordered messages enter at the next eligible model boundary; a
@@ -73,18 +77,28 @@ request-history sidecar preserves the exact selection for saved-response replay.
 Inclusion identifies a request attempt, not provider acknowledgement. Full history,
 including messages from failed calls, remains available on resume.
 
-wait_for_operator pauses; a reply continues with the prior history in an explicit
-interaction checkpoint. Completed runs use the same mechanism for follow-ups without
-restarting initial research or erasing earlier completion. Answer-only exchanges use
-assistant text and wait_for_operator without mandatory fetching or rewriting. Further
-research writes documents and explicitly finishes again, retaining previous versions.
+wait_for_operator pauses only for needed operator input. A new message begins an
+interaction checkpoint carrying forward full history after an ended turn or interruption.
+Recovery includes saved response/result files not yet checkpointed; any outstanding
+unexecuted tool call receives an explicit interruption result. This avoids replaying a
+stale wait/finish or executing a pre-Stop action ahead of new instructions. With no new
+message, CLI resume still recovers the existing checkpoint. Existing version-4 histories
+need no reset or migration. Their frozen prompts remain unchanged; fresh runs get the
+updated communication instructions.
 
 workspace.py keeps one worker per run and the filesystem lock excludes other writers.
-Message receipt and worker retirement share a lock: the current worker sees a reply
-or a successor starts after retirement. Stopped/completed runs still require manual
-resume. Stop is checked before model/tool actions and while awaiting continuation;
-it does not cancel an in-flight call. Browser closure does not stop backend work;
-application restart launches no workers or paid calls.
+New Send requests wake every inactive executable run. Message receipt, Stop, and worker
+retirement share a lock. An in-memory wake request transfers new pending messages to a
+successor only after the old run lock releases; duplicate receipts cannot request wakes.
+Stop clears earlier wake requests and persists a stop marker; only a subsequent new
+message (or explicit CLI resume/allowance approval) can start again. Stop is checked
+before model/tool actions and while awaiting continuation; it cannot cancel an in-flight
+call. Browser refresh never starts work, and application restart reconstructs no wakes.
+
+Execution labels are Working, Waiting for your reply, and Idle, with error/stopped/
+interrupted details. Profile completion is separately derived from its saved hash.
+Sending never approves continuation or increases ceilings. Explicit approval wakes an
+inactive exhausted run; an active waiter consumes the same durable decision.
 
 Versions 1–3 remain view-only. Entry points reject them before provider execution;
 the dashboard reads raw historical metadata/artifacts, including questions.json.
@@ -106,3 +120,10 @@ source hash checks, and on-demand document bodies remain. Polling preserves the
 composer, drafts, retry identity, expanded activity, and scroll-follow rules. Run and
 document generations reject stale responses, including A → B → A switches. A successful
 send clears a persisted draft only when it still equals the text sent.
+
+The navigation module owns the persisted whole-sidebar toggle and confirmed Delete run/
+Trash dialogs; the controller chooses the next run and rejects pre-deletion polling
+responses. Workspace serializes removal with receipt/start/retirement and uses the
+existing filesystem writer lock. Removal atomically moves the complete run directory
+to the sibling trash/ directory; restore refuses collisions and launches no worker.
+Historical formats are moved unchanged. Drafts remain keyed by the original run ID.

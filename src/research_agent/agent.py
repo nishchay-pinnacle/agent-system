@@ -55,29 +55,84 @@ def run_agent(
     display = display or Activity(directory)
     if run.waiting and not pending(directory):
         return
-    if (run.waiting or run.status == "complete") and pending(directory):
-        if run.status == "complete":
-            run.followup = True
+    if pending(directory):
         previous = (
             f"conversation/{run.stage}-session-{run.interaction}/checkpoints.sqlite"
             if run.interaction
             else "checkpoints.sqlite"
         )
-        with SqliteSaver.from_conn_string(
-            str(local_path(directory, previous))
-        ) as saver:
-            saved = saver.get({"configurable": {"thread_id": run.run_id}})
-        if saved is None:
-            raise ValueError("Missing prior conversation checkpoint")
-        run.interaction += 1
-        save_json(
-            directory,
-            f"conversation/{run.stage}-session-{run.interaction}/start.json",
-            {"history": saved["channel_values"]["history"]},
-        )
-        run.waiting = False
-        run.status = "incomplete"
-        save_run(directory, run)
+        if local_path(directory, previous).exists():
+            with SqliteSaver.from_conn_string(
+                str(local_path(directory, previous))
+            ) as saver:
+                saved = saver.get({"configurable": {"thread_id": run.run_id}})
+            if saved is not None:
+                history = TypeAdapter(list[str]).validate_python(
+                    saved["channel_values"]["history"]
+                )
+                turn = saved["channel_values"]["turn"]
+                prefix = (
+                    f"conversation/{run.stage}-session-{run.interaction}"
+                    if run.interaction
+                    else "debug"
+                )
+                # A process may stop after saving a response/result but before its
+                # checkpoint commits. Preserve those records without replaying work.
+                request_history = f"{prefix}/turn-{turn:04d}.request.json.history.json"
+                if local_path(directory, request_history).exists():
+                    history = TypeAdapter(list[str]).validate_python(
+                        read_json(directory, request_history)["history"]
+                    )
+                for suffix in ("response", "tool"):
+                    reference = f"{prefix}/turn-{turn:04d}.{suffix}.json"
+                    if (
+                        local_path(directory, reference).exists()
+                        and reference not in history
+                    ):
+                        history.append(reference)
+                run.interaction += 1
+                prefix = f"conversation/{run.stage}-session-{run.interaction}"
+                # Resolve outstanding calls explicitly before including new direction.
+                # In particular, never execute a pre-Stop action ahead of that message.
+                outstanding: dict[str, str] = {}
+                for reference in history:
+                    for item in JSON_ITEMS.validate_python(
+                        read_json(directory, reference)["items"]
+                    ):
+                        call_id = str(item.get("call_id", ""))
+                        if item.get("type") == "function_call":
+                            outstanding[call_id] = str(item.get("name"))
+                        elif item.get("type") == "function_call_output":
+                            outstanding.pop(call_id, None)
+                if outstanding:
+                    reference = f"{prefix}/interrupted-tools.json"
+                    save_json(
+                        directory,
+                        reference,
+                        {
+                            "items": [
+                                {
+                                    "type": "function_call_output",
+                                    "call_id": call_id,
+                                    "output": json.dumps(
+                                        {
+                                            "interrupted": True,
+                                            "action": "Unfinished action was not replayed. Consider the new operator instructions before choosing further work.",
+                                        }
+                                    ),
+                                }
+                                for call_id in outstanding
+                            ]
+                        },
+                    )
+                    history.append(reference)
+                save_json(directory, f"{prefix}/start.json", {"history": history})
+                run.followup = local_path(
+                    directory, "research/completion.json"
+                ).exists()
+                run.waiting = False
+                run.status = "incomplete"
+                save_run(directory, run)
     tools.sources.run, tools.sources.settings = run, run.settings
     transcripts = (
         f"conversation/{run.stage}-session-{run.interaction}"
@@ -185,6 +240,7 @@ def run_agent(
                 directory, f"debug/call-{run.model_calls:04d}.request.json", request
             )
             save_run(directory, run)
+            check_stop(directory)
             mark_included(directory, history, run.model_calls)
             display.model_call(run.model_calls, run.settings.model)
             response = model.generate(request)
@@ -209,15 +265,22 @@ def run_agent(
                 )
             output = JSON_ITEMS.validate_python(response.get("output"))
             calls = [item for item in output if item.get("type") == "function_call"]
-            if len(calls) != 1:
-                raise ValueError("Expected exactly one tool call; response retained")
-            save_json(directory, response_name, {"items": output})
+            if len(calls) > 1:
+                raise ValueError("Expected at most one tool call; response retained")
+            assistant_text: list[str] = []
             for item in output:
                 content = item.get("content")
                 if item.get("type") == "message" and isinstance(content, list):
                     for part in content:
                         if isinstance(part, dict) and part.get("type") == "output_text":
-                            display.event("Assistant", str(part.get("text", "")))
+                            assistant_text.append(str(part.get("text", "")))
+            if not calls and not any(text.strip() for text in assistant_text):
+                raise ValueError(
+                    "Expected assistant text or a tool call; response retained"
+                )
+            save_json(directory, response_name, {"items": output})
+            for text in assistant_text:
+                display.event("Assistant", text)
         else:
             display.event("Model", "Reusing saved response")
             if local_path(directory, request_name + ".history.json").exists():
@@ -276,6 +339,14 @@ def run_agent(
             if name == "wait_for_operator" and result.get("waiting"):
                 run.waiting = True
                 display.event("Assistant", str(result["question"]))
+            if result.get("finished"):
+                summary = str(result.get("summary", "Research complete."))
+                gaps = result.get("unresolved_gaps")
+                if isinstance(gaps, list) and gaps:
+                    summary += "\n\nUnresolved gaps and limitations:\n" + "\n".join(
+                        f"- {gap}" for gap in gaps
+                    )
+                display.event("Assistant", summary)
             display.tool_result(str(name), result)
             save_json(
                 directory,
@@ -308,7 +379,15 @@ def run_agent(
         items = JSON_ITEMS.validate_python(latest["items"])
         output = items[0].get("output") if items else None
         result = JSON_OBJECT.validate_json(output) if isinstance(output, str) else {}
-        return END if result.get("finished") else "model"
+        return (
+            END
+            if result.get("finished")
+            or not any(
+                item.get("type") in {"function_call", "function_call_output"}
+                for item in items
+            )
+            else "model"
+        )
 
     graph = StateGraph(State)
     graph.add_node("model", model_node)
@@ -344,7 +423,7 @@ def run_agent(
                     else {}
                 )
                 run.waiting = bool(last_result.get("waiting"))
-                if not run.waiting and not tools.artifacts.complete():
+                if last_result.get("finished") and not tools.artifacts.complete():
                     raise ValueError(
                         "Completed checkpoint has missing artifacts; restore run files"
                     )
@@ -365,10 +444,6 @@ def run_agent(
                     }
                 )
                 compiled.invoke(initial, config=config)
-        if not run.waiting and not tools.artifacts.complete():
-            raise ValueError(
-                f"{run.stage.capitalize()} did not produce all required outputs"
-            )
     except Stopped:
         run.status = "stopped"
         save_run(directory, run)
@@ -388,5 +463,11 @@ def run_agent(
         )
         save_run(directory, run)
         raise
-    run.status = "waiting" if run.waiting else "complete"
+    run.status = (
+        "waiting"
+        if run.waiting
+        else "complete"
+        if tools.artifacts.complete()
+        else "idle"
+    )
     save_run(directory, run)

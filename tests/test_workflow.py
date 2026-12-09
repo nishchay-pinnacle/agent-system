@@ -78,7 +78,7 @@ def test_flexible_order_and_finish_without_question_or_index_gates(
     assert (directory / "site_index.json").exists() == (first == "map")
     completion = read_json(directory, "research/completion.json")
     assert completion["unresolved_gaps"] == ["Buying authority remains uncertain."]
-    assert model.requests[0]["tool_choice"] == "required"
+    assert model.requests[0]["tool_choice"] == "auto"
     assert len(model.requests[0]["tools"]) == 9
 
 

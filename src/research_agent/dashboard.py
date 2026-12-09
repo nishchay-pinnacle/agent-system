@@ -12,9 +12,17 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from pydantic import JsonValue
 
+from research_agent.artifacts import profile_is_complete
 from research_agent.conversation import Message, messages
 from research_agent.models import ContinuationDecision, Run
-from research_agent.storage import local_path, read_json, run_directory, save_json
+from research_agent.storage import (
+    JSON_OBJECT,
+    local_path,
+    read_json,
+    run_directory,
+    save_json,
+    trash_directory,
+)
 from research_agent.workspace import StartRequest, Workspace
 
 
@@ -73,6 +81,7 @@ def state(directory: Path, *, bodies: bool = True) -> dict[str, JsonValue]:
     profile_text = profile.read_text() if bodies and profile.exists() else None
     return {
         "run": read_json(directory, "run.json"),
+        "research_complete": profile_is_complete(directory),
         "questions": optional("questions.json") if bodies else None,
         "context": optional("debug/context.json"),
         "firecrawl": optional("debug/firecrawl-counts.json"),
@@ -188,6 +197,8 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                 "/api/start",
                 "/api/resume",
                 "/api/stop",
+                "/api/delete",
+                "/api/restore",
             }:
                 self.send_error(501)
                 return
@@ -221,6 +232,19 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                     return
                 run_id = query.get("run", [selected or ""])[0]
                 directory = run_directory(root, run_id)
+                if action in {"/api/delete", "/api/restore"}:
+                    body = JSON_OBJECT.validate_json(raw)
+                    if action == "/api/delete":
+                        if body != {"confirm": run_id}:
+                            raise ValueError("Explicit run confirmation required")
+                        workspace.delete(run_id)
+                    else:
+                        if body:
+                            raise ValueError("Unexpected restore arguments")
+                        workspace.restore(run_id)
+                    self.send_response(204)
+                    self.end_headers()
+                    return
                 if not local_path(directory, "run.json").is_file():
                     raise ValueError("Unknown run")
                 if read_json(directory, "run.json").get("version") != 4:
@@ -236,24 +260,31 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                     self.end_headers()
                     return
                 decision = ContinuationDecision.model_validate_json(raw)
-                run = Run.model_validate(read_json(directory, "run.json"))
-                pending = run.continuation
-                if (
-                    pending is None
-                    or pending.status != "pending"
-                    or pending.request_id != decision.request_id
-                ):
-                    raise ValueError("No matching pending request")
-                if decision.approve and (
-                    run.settings.max_model_calls + decision.additional_calls > 1000
-                    or run.research_page_budget + decision.additional_pages > 10000
-                ):
-                    raise ValueError("Allowance exceeds supported limits")
-                save_json(
-                    directory, "continuation-decision.json", decision.model_dump()
-                )
+                # Serialize decision writes with removal; never recreate a trashed run.
+                with workspace.lock:
+                    run = Run.model_validate(read_json(directory, "run.json"))
+                    pending = run.continuation
+                    if (
+                        pending is None
+                        or pending.status != "pending"
+                        or pending.request_id != decision.request_id
+                    ):
+                        raise ValueError("No matching pending request")
+                    if decision.approve and (
+                        run.settings.max_model_calls + decision.additional_calls > 1000
+                        or run.research_page_budget + decision.additional_pages > 10000
+                    ):
+                        raise ValueError("Allowance exceeds supported limits")
+                    save_json(
+                        directory, "continuation-decision.json", decision.model_dump()
+                    )
+                if decision.approve:
+                    workspace.approved(run_id)
+            except RuntimeError:
+                self.send_error(409, "Run is active or locked; stop it and wait")
+                return
             except (ValueError, OSError):
-                self.send_error(400, "Invalid continuation decision")
+                self.send_error(400, "Invalid or unavailable run action")
                 return
             self.send_response(204)
             self.end_headers()
@@ -297,7 +328,10 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                     if parsed.path == "/api/runs":
                         data = {
                             "selected": selected,
-                            "metadata": run_metadata(root),
+                            "metadata": [
+                                {**entry, "active": workspace.active(str(entry["id"]))}
+                                for entry in run_metadata(root)
+                            ],
                             "runs": sorted(
                                 p.name
                                 for p in root.iterdir()
@@ -308,6 +342,8 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                             if root.exists()
                             else [],
                         }
+                    elif parsed.path == "/api/trash":
+                        data = {"runs": run_metadata(trash_directory(root))}
                     elif parsed.path in {"/api/state", "/api/events", "/api/document"}:
                         directory = run_directory(
                             root, query.get("run", [selected or ""])[0]
