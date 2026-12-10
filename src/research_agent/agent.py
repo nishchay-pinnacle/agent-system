@@ -264,6 +264,12 @@ def run_agent(
                 for attempt in (1, 2):
                     attempt_name = f"debug/call-{number:04d}.attempt-{attempt}.json"
                     if local_path(directory, attempt_name).exists():
+                        if attempt == 1 and (
+                            read_json(directory, attempt_name).get("retryable") is True
+                            or read_json(directory, attempt_name).get("status")
+                            == "timed out"
+                        ):
+                            continue
                         raise RuntimeError(
                             "Interrupted or failed attempt sequence. Progress saved. Send a new message to retry."
                         )
@@ -284,7 +290,12 @@ def run_agent(
                         save_json(
                             directory,
                             attempt_name,
-                            {"status": exc.kind, "call": number, "attempt": attempt},
+                            {
+                                "status": exc.kind,
+                                "call": number,
+                                "attempt": attempt,
+                                "retryable": exc.retryable,
+                            },
                         )
                         if attempt == 2 or not exc.retryable:
                             message = (

@@ -11,6 +11,7 @@ from research_agent.storage import (
     local_path,
     read_json,
     save_json,
+    source_id,
     version_directory,
     write_text,
 )
@@ -75,9 +76,31 @@ class ResearchArtifacts:
         for name in sorted(names):
             self.document_path(name)
             documents.append({"path": name, "revision": self.revision(name)})
-        return {"documents": documents, "sources": list(self.sources.saved_sources())}
+        references = self.sources.saved_sources()
+        index = self.sources.source_index()
+        return {
+            "documents": documents,
+            "sources": list(references),
+            "source_details": [
+                {
+                    "path": ref,
+                    **read_json(self.directory, ref.removesuffix(".md") + ".json"),
+                    "citation": next(
+                        (
+                            key
+                            for key, value in index.items()
+                            if ref == f"sources/{source_id(value)}.md"
+                        ),
+                        None,
+                    ),
+                }
+                for ref in references
+            ],
+        }
 
-    def read_document(self, name: str) -> dict[str, JsonValue]:
+    def read_document(
+        self, name: str, offset: int = 0, limit: int = 12000
+    ) -> dict[str, JsonValue]:
         if name in self.sources.saved_sources():
             path = local_path(self.directory, name)
         else:
@@ -86,9 +109,14 @@ class ResearchArtifacts:
             raise ToolInputError(
                 "Document does not exist; use list_documents to discover saved material"
             )
+        text = path.read_text(encoding="utf-8")
         return {
             "path": name,
-            "content": path.read_text(encoding="utf-8"),
+            "content": text[offset : offset + limit],
+            "offset": offset,
+            "total_characters": len(text),
+            "next_offset": offset + limit if offset + limit < len(text) else None,
+            "remaining_characters": max(0, len(text) - offset - limit),
             "revision": self.revision(name),
         }
 

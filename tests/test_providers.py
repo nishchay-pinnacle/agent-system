@@ -72,6 +72,7 @@ def test_openai_sdk_sends_exact_model_and_tools(
         "read_page",
         "list_documents",
         "read_document",
+        "title_source",
         "write_document",
         "query_site_index",
         "finish_research",

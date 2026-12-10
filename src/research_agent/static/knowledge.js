@@ -97,7 +97,7 @@ export function createKnowledge({ document, fetchJSON, showError, showKnowledge 
     }
     $('documents').append(el('h3', 'Sources'));
     for (const source of snapshot.sources || []) {
-      add(source.reference, source.title || 'Untitled source', source.id + ' · ' + domain(source.url));
+      add(source.reference, source.title || 'Untitled source', source.id + ' · ' + (source.kind === 'upload' ? source.file_type.toUpperCase() + ' · ' + source.original_filename : domain(source.url)));
     }
     if (!count) {
       const empty = el('p', filter ? 'No matching documents.' : 'No documents saved yet.');
@@ -145,7 +145,7 @@ export function createKnowledge({ document, fetchJSON, showError, showKnowledge 
     openedRevision = snapshot.revisions?.[name];
     const source = (snapshot.sources || []).find(item => item.reference === name);
     $('document').replaceChildren(el('h2', source?.title || artifactTitle(name)));
-    const meta = el('p', source ? source.id + ' · ' + domain(source.url) : name);
+    const meta = el('p', source ? source.id + ' · ' + (source.kind === 'upload' ? source.file_type.toUpperCase() + ' · ' + source.original_filename : domain(source.url)) : name);
     meta.className = 'document-meta';
     if (source && /^https?:\/\//i.test(source.url)) {
       const link = el('a', source.url);
@@ -155,6 +155,7 @@ export function createKnowledge({ document, fetchJSON, showError, showKnowledge 
       meta.append(link);
     }
     $('document').append(meta);
+    if (source?.limitations?.length) $('document').append(el('p', source.limitations.join('; ')));
     const original = name.startsWith('versions/') ? versionOriginal(name) : name;
     if (original !== name && (snapshot.artifacts || []).includes(original)) {
       const button = el('button', '← Current ' + artifactTitle(original).toLowerCase());

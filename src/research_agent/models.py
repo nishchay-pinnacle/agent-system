@@ -119,6 +119,17 @@ class DocumentArgs(BaseModel):
     path: str = Field(min_length=1)
 
 
+class ReadDocumentArgs(DocumentArgs):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=12000, ge=1, le=24000)
+
+
+class SourceTitleArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source_id: str = Field(pattern=r"^S[1-9][0-9]*$")
+    title: str = Field(min_length=1, max_length=160)
+
+
 class WriteDocumentArgs(DocumentArgs):
     content: str
 

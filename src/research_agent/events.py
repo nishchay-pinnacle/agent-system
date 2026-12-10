@@ -77,11 +77,6 @@ class Activity:
     def skill(self, name: str, status: str) -> None:
         self.event("Skill", name, {"Status": status})
 
-    def model_call(self, number: int, model: str) -> None:
-        self.event(
-            "Model call", f"{number} · {model}", {"Status": "Waiting for response…"}
-        )
-
     def add_usage(self, usage: JsonValue) -> bool:
         self.responses += 1
         if not isinstance(usage, dict):

@@ -31,6 +31,10 @@ export function createDashboard({
     });
     if (!response.ok) {
       if (action === 'delete' && response.status === 409) throw Error('This run is active or locked. Stop it and wait before deleting.');
+      if (action === 'message') {
+        const details = await response.json().catch(() => null);
+        if (details?.error) throw Error(details.error);
+      }
       throw Error('Request rejected (' + response.status + '). Check run status and configuration.');
     }
     return response.status === 204 ? null : response.json();

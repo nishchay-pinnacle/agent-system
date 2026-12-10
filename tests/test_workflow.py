@@ -79,7 +79,7 @@ def test_flexible_order_and_finish_without_question_or_index_gates(
     completion = read_json(directory, "research/completion.json")
     assert completion["unresolved_gaps"] == ["Buying authority remains uncertain."]
     assert model.requests[0]["tool_choice"] == "auto"
-    assert len(model.requests[0]["tools"]) == 9
+    assert len(model.requests[0]["tools"]) == 10
 
 
 @pytest.mark.parametrize("failure", ["blocked", "provider"])

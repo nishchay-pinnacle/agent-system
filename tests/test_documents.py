@@ -18,7 +18,11 @@ from research_agent.tools import ResearchTools
 def test_documents_discovery_reading_and_collision_free_history(tmp_path: Path) -> None:
     directory, run, _, pages = setup_run(tmp_path)
     tools = ResearchTools(directory, run.inputs, run.settings, pages, run)
-    assert tools.execute("list_documents", "{}") == {"documents": [], "sources": []}
+    assert tools.execute("list_documents", "{}") == {
+        "documents": [],
+        "sources": [],
+        "source_details": [],
+    }
     source = tools.sources.read_page(run.inputs.product_url)
     assert (
         tools.artifacts.read_document(source["source"])["content"] == source["content"]

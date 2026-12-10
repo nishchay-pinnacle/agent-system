@@ -38,8 +38,10 @@
       <div id="continuation"></div>
       <form id="composer">
         <label class="sr-only" for="message">Message the research agent</label>
-        <textarea id="message" rows="2" placeholder="Ask a question or guide the research…" required></textarea>
-        <div class="composer-actions"><small id="delivery">Messages are saved before delivery.</small><div class="buttons"><button type="button" id="stop">Stop</button><button id="send" class="primary">Send <span aria-hidden="true">↑</span></button></div></div>
+        <textarea id="message" rows="2" placeholder="Ask a question or guide the research…"></textarea>
+        <input type="file" id="attachment-files" accept=".txt,.md,.pdf,.docx" multiple hidden>
+        <div id="attachments"></div>
+        <div class="composer-actions"><small id="delivery">Messages are saved before delivery.</small><div class="buttons"><button type="button" id="attach">Attach files</button><button type="button" id="stop">Stop</button><button id="send" class="primary">Send <span aria-hidden="true">↑</span></button></div></div>
       </form>
     </section>
     <section id="knowledge" hidden aria-label="Knowledge">

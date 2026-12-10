@@ -584,10 +584,6 @@ pre code {
   padding: 7px 12px;
 }
 
-#resume {
-  border-color: var(--line);
-}
-
 #send span {
   margin-left: 12px;
 }
@@ -1059,4 +1055,16 @@ body[data-sidebar-collapsed="true"] {
 
 #close-trash {
   margin-top: 16px;
+}
+
+#attachments > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+}
+
+#attachments span {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }

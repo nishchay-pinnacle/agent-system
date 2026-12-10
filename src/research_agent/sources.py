@@ -14,6 +14,7 @@ from pydantic import JsonValue
 
 from research_agent.cleaning import clean_markdown, normalize_input, usable
 from research_agent.errors import ToolInputError
+from research_agent.evidence import register_source, source_lock, validate_upload
 from research_agent.html_cleaning import ConversionError, clean_html
 from research_agent.models import (
     Capture,
@@ -137,6 +138,8 @@ class Sources:
         return self.run.stage if self.run is not None else "product_research"
 
     def validate_source(self, url: str) -> bool:
+        if url.startswith("upload:"):
+            return validate_upload(self.directory, url)
         sid = source_id(url)
         metadata_name = f"sources/{sid}.json"
         if not local_path(self.directory, metadata_name).exists():
@@ -173,7 +176,11 @@ class Sources:
             if not re.fullmatch(r"s_[0-9a-f]{16}\.json", path.name):
                 continue
             metadata = read_json(self.directory, f"sources/{path.name}")
-            url = metadata.get("requested_url")
+            url = (
+                metadata.get("identity")
+                if metadata.get("kind") == "upload"
+                else metadata.get("requested_url")
+            )
             if (
                 not isinstance(url, str)
                 or source_id(url) != path.stem
@@ -306,6 +313,7 @@ class Sources:
                 metadata_name,
                 {
                     "source_id": sid,
+                    "kind": "web",
                     "requested_url": url,
                     "final_url": capture.final_url or url,
                     "title": capture.title,
@@ -327,12 +335,7 @@ class Sources:
             )
         self.validate_source(url)
         content = local_path(self.directory, reference).read_text(encoding="utf-8")
-        sources = self.source_index()
-        short = next((key for key, value in sources.items() if value == url), None)
-        if short is None:
-            short = f"S{len(sources) + 1}"
-            sources[short] = url
-            save_json(self.directory, "source_index.json", sources)
+        short = register_source(self.directory, url)
         return {"source_id": short, "source": reference, "url": url, "content": content}
 
     def source_index(self) -> dict[str, str]:
@@ -391,13 +394,28 @@ class Sources:
             if not local_path(self.directory, metadata_path).exists():
                 raise ToolInputError(f"Citation {path} is not saved evidence")
             metadata = read_json(self.directory, metadata_path)
-            url = metadata.get("requested_url")
+            url = (
+                metadata.get("identity")
+                if metadata.get("kind") == "upload"
+                else metadata.get("requested_url")
+            )
             if (
                 not isinstance(url, str)
                 or f"sources/{source_id(url)}.md" != path
                 or not self.validate_source(url)
             ):
                 raise ValueError("Invalid citation source metadata; restore run files")
+
+    def title_source(self, short: str, title: str) -> dict[str, JsonValue]:
+        identity = self.source_index().get(short)
+        if identity is None:
+            raise ToolInputError("Unknown source ID")
+        name = f"sources/{source_id(identity)}.json"
+        with source_lock(self.directory):
+            metadata = read_json(self.directory, name)
+            metadata["title"] = title
+            save_json(self.directory, name, metadata)
+        return {"source_id": short, "title": title}
 
     def query_site_index(
         self,

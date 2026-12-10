@@ -15,6 +15,7 @@ from pydantic import JsonValue
 from research_agent.artifacts import profile_is_complete
 from research_agent.conversation import Message, messages
 from research_agent.costs import totals
+from research_agent.evidence import validate_upload
 from research_agent.models import ContinuationDecision, Run
 from research_agent.storage import (
     JSON_OBJECT,
@@ -24,6 +25,7 @@ from research_agent.storage import (
     save_json,
     trash_directory,
 )
+from research_agent.uploads import UploadError
 from research_agent.workspace import StartRequest, Workspace
 
 
@@ -65,10 +67,18 @@ def state(directory: Path, *, bodies: bool = True) -> dict[str, JsonValue]:
         sources.append(
             {
                 "id": next(
-                    (k for k, v in index.items() if v == metadata.get("requested_url")),
+                    (
+                        k
+                        for k, v in index.items()
+                        if v == metadata.get("identity", metadata.get("requested_url"))
+                    ),
                     path.stem,
                 ),
                 "url": metadata.get("requested_url"),
+                "kind": metadata.get("kind", "web"),
+                "original_filename": metadata.get("original_filename"),
+                "file_type": metadata.get("file_type"),
+                "limitations": metadata.get("limitations", []),
                 "title": metadata.get("title"),
                 "reference": reference,
                 **(
@@ -220,7 +230,15 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                 if self.headers.get("Content-Type") != "application/json":
                     raise ValueError("Expected JSON")
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 32768:
+                if (
+                    not 0
+                    < length
+                    <= (
+                        36_000_000
+                        if urlsplit(self.path).path == "/api/message"
+                        else 32768
+                    )
+                ):
                     raise ValueError("Invalid body size")
                 query = parse_qs(urlsplit(self.path).query)
                 raw = self.rfile.read(length)
@@ -282,6 +300,14 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                     )
                 if decision.approve:
                     workspace.approved(run_id)
+            except UploadError as exc:
+                error_body = json.dumps({"error": str(exc)}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(error_body)))
+                self.end_headers()
+                self.wfile.write(error_body)
+                return
             except RuntimeError:
                 self.send_error(409, "Run is active or locked; stop it and wait")
                 return
@@ -361,17 +387,29 @@ def handler(root: Path, selected: str | None) -> type[BaseHTTPRequestHandler]:
                                 metadata = read_json(
                                     directory, name.removesuffix(".md") + ".json"
                                 )
+                                if metadata.get("kind") == "upload":
+                                    validate_upload(
+                                        directory, str(metadata["identity"])
+                                    )
                                 if hashlib.sha256(
                                     text.encode()
                                 ).hexdigest() != metadata.get("cleaned_sha256"):
                                     raise ValueError("Source integrity check failed")
+                            plain_upload = (
+                                name.startswith("sources/")
+                                and metadata.get("kind") == "upload"
+                                and metadata.get("file_type") != "md"
+                            )
                             data = {
                                 "name": name,
                                 "content": text,
                                 "html": render_profile(text)
-                                if name.endswith(".md")
-                                or name.startswith("versions/")
-                                and unquote(name.split("/")[1]).endswith(".md")
+                                if not plain_upload
+                                and (
+                                    name.endswith(".md")
+                                    or name.startswith("versions/")
+                                    and unquote(name.split("/")[1]).endswith(".md")
+                                )
                                 else None,
                             }
                         else:

@@ -210,3 +210,21 @@ most five seconds of interruptible backoff. Stop prevents a subsequent attempt.
 Failures preserve progress; Send or explicit CLI resume can start a new sequence.
 Restart alone never does. Calls remains the logical allowance counter; attempts
 are recorded separately under `debug/call-NNNN.attempt-N.json`.
+
+Attach client material with **Attach files**, optionally add a message, then Send.
+Selection alone does not upload or start work. Attachment-only sends are supported;
+ask explicitly if you want the profile updated. Unsent file drafts are kept locally
+in this browser (IndexedDB); failed or uncertain sends retain their retry identity.
+Uploads stay with the run through restart and Trash/Restore. Knowledge shows the
+original filename, type, citation ID and optional agent-assigned display title.
+
+Local extraction supports UTF-8 `.txt`/`.md`, text-based `.pdf`, and `.docx` (pypdf
+and python-docx). Limits: 5 files/message, 5 MiB/file, 1,000,000 extracted characters/file,
+300 PDF pages, and 20 MiB expanded DOCX content/PDF page stream. No silent truncation,
+OCR, audio, spreadsheets, or cloud import. Encrypted/unreadable and textless PDFs
+are rejected. PDF page markers and DOCX explicit page breaks are retained; extraction
+limitations (including omitted images and DOCX headers/comments) appear in Knowledge.
+`read_document` returns bounded character ranges (12,000 default, 24,000 maximum)
+with continuation positions; full source bodies are fetched only when opened.
+`read_page` remains public HTML-only. Existing frozen run prompts are unchanged;
+new runs get the upload guidance, and attachment messages include reading references.

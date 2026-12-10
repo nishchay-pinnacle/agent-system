@@ -8,15 +8,16 @@ from research_agent.artifacts import ResearchArtifacts
 from research_agent.errors import ToolInputError
 from research_agent.models import (
     ContinuationArgs,
-    DocumentArgs,
     FinishArgs,
     IndexArgs,
     Inputs,
     ListDocumentsArgs,
     QueryArgs,
     ReadArgs,
+    ReadDocumentArgs,
     Run,
     Settings,
+    SourceTitleArgs,
     WaitArgs,
     WriteDocumentArgs,
 )
@@ -34,7 +35,8 @@ def tool_models(stage: str = "product_research") -> dict[str, type[BaseModel]]:
         "build_site_index": IndexArgs,
         "query_site_index": QueryArgs,
         "list_documents": ListDocumentsArgs,
-        "read_document": DocumentArgs,
+        "read_document": ReadDocumentArgs,
+        "title_source": SourceTitleArgs,
         "write_document": WriteDocumentArgs,
         "wait_for_operator": WaitArgs,
         "request_continuation": ContinuationArgs,
@@ -73,8 +75,10 @@ class ResearchTools:
             return self.sources.read_page(args.url)
         if isinstance(args, WriteDocumentArgs):
             return self.artifacts.write_document(args.path, args.content)
-        if isinstance(args, DocumentArgs):
-            return self.artifacts.read_document(args.path)
+        if isinstance(args, SourceTitleArgs):
+            return self.sources.title_source(args.source_id, args.title)
+        if isinstance(args, ReadDocumentArgs):
+            return self.artifacts.read_document(args.path, args.offset, args.limit)
         if isinstance(args, ListDocumentsArgs):
             return self.artifacts.list_documents()
         if isinstance(args, IndexArgs):

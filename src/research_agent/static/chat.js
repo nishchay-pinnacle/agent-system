@@ -11,6 +11,67 @@ export function createChat({
   let run = '', submitting = false, viewOnly = false, restorePosition = null;
   const expanded = new Set();
 
+  const fileDrafts = new Map();
+  let fileGeneration = 0, filesLoading = false;
+  const fileDB = typeof indexedDB === 'undefined' ? Promise.resolve(null) : new Promise((resolve, reject) => {
+    const request = indexedDB.open('research-attachments', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('drafts');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(Error('Could not open attachment draft storage'));
+  });
+  async function storedFiles(id, value) {
+    const db = await fileDB;
+    if (!db) return value === undefined ? (fileDrafts.get(id) || []) : undefined;
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('drafts', value === undefined ? 'readonly' : 'readwrite');
+      const store = transaction.objectStore('drafts');
+      const request = value === undefined ? store.get(id) : store.put(value, id);
+      transaction.oncomplete = () => resolve(request.result || []);
+      transaction.onerror = () => reject(Error('Could not save attachment drafts; free browser storage and retry'));
+    });
+  }
+  function renderFiles() {
+    $('attachments').replaceChildren();
+    for (const item of fileDrafts.get(run) || []) {
+      const row = el('div'), remove = el('button', 'Remove');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', 'Remove ' + item.filename);
+      remove.onclick = async () => {
+        const selected = run, next = (fileDrafts.get(selected) || []).filter(file => file !== item);
+        try {
+          await storedFiles(selected, next);
+          fileDrafts.set(selected, next);
+          if (run === selected) renderFiles();
+        } catch (error) { showError(error); }
+      };
+      row.append(el('span', item.filename + ' '), remove);
+      $('attachments').append(row);
+    }
+  }
+  $('attach').onclick = () => { if (run && !viewOnly) $('attachment-files').click(); };
+  $('attachment-files').onchange = async () => {
+    if (filesLoading) { showError(Error('Attachment drafts are still loading; try again shortly')); return; }
+    const selected = run;
+    filesLoading = true;
+    const chosen = [...$('attachment-files').files];
+    $('attachment-files').value = '';
+    try {
+      const next = [...(fileDrafts.get(selected) || [])];
+      if (next.length + chosen.length > 5) throw Error('Attach at most 5 files per message');
+      for (const file of chosen) {
+        if (!/\.(txt|md|pdf|docx)$/i.test(file.name) || !file.size || file.size > 5 * 1024 * 1024) throw Error('Use .txt, .md, .pdf or .docx files, each nonempty and at most 5 MiB');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = '';
+        for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+        next.push({ filename: file.name, data: btoa(binary), id: uuid() });
+      }
+      await storedFiles(selected, next);
+      fileDrafts.set(selected, next);
+      if (run === selected) renderFiles();
+    } catch (error) { showError(error); }
+    finally { if (run === selected) filesLoading = false; }
+  };
+
   function position() {
     const pane = $('activity');
     return { top: pane.scrollTop, follow: pane.scrollHeight - pane.scrollTop - pane.clientHeight < 45 };
@@ -19,6 +80,15 @@ export function createChat({
   function selectRun(id) {
     if (run && isVisible()) storage.setItem('research-position:' + run, JSON.stringify(position()));
     run = id;
+    const generation = ++fileGeneration;
+    filesLoading = typeof indexedDB !== 'undefined';
+    renderFiles();
+    storedFiles(id).then(files => {
+      if (generation !== fileGeneration) return;
+      filesLoading = false;
+      fileDrafts.set(id, files);
+      renderFiles();
+    }).catch(showError);
     restorePosition = JSON.parse(storage.getItem('research-position:' + run) || 'null');
     expanded.clear();
     for (const key of JSON.parse(storage.getItem('research-expanded:' + run) || '[]')) expanded.add(key);
@@ -107,6 +177,7 @@ export function createChat({
   function render(snapshot) {
     viewOnly = snapshot.execution_compatible === false || (!!snapshot.run && snapshot.run.version !== 4);
     $('message').disabled = !run || viewOnly;
+    $('attach').disabled = !run || viewOnly;
     $('send').disabled = !run || viewOnly || submitting;
     $('chat-empty').hidden = !!$('events').children.length;
     const saved = snapshot.run;
@@ -133,6 +204,11 @@ export function createChat({
         node.id = 'message-' + message.id;
         node.className = 'message operator';
         node.append(el('small'), el('p', message.text), el('time', displayTime(message.time)));
+        for (const attachment of message.attachments || []) {
+          const link = el('button', '[' + attachment.source_id + '] ' + attachment.filename);
+          link.onclick = () => openDocument(attachment.reference).catch(showError);
+          node.append(link);
+        }
         place(node, message.time);
       }
       node.firstChild.textContent = message.request === null ? 'You · queued' : 'You · included in request ' + message.request;
@@ -163,16 +239,25 @@ export function createChat({
   $('composer').onsubmit = async event => {
     event.preventDefault();
     if (!run || viewOnly || submitting) return;
+    if (filesLoading) { showError(Error('Attachment drafts are still loading; try again shortly')); return; }
     submitting = true;
     $('send').disabled = true;
     $('send').textContent = 'Sending…';
     const selected = run, text = $('message').value, key = 'research-submit:' + selected;
+    const attachments = fileDrafts.get(selected) || [];
+    const attachmentKey = JSON.stringify(attachments);
+    if (!text.trim() && !attachments.length) { submitting = false; $('send').disabled = false; $('send').textContent = 'Send ↑'; return; }
     let message = JSON.parse(storage.getItem(key) || 'null');
     // An uncertain receipt retries the same ID, even after switching or reload.
-    if (!message || message.text !== text) message = { id: uuid(), text };
+    if (!message || message.text !== text || message.files !== attachments.map(item => item.id).join('|')) message = { id: uuid(), text, files: attachments.map(item => item.id).join('|') };
     storage.setItem(key, JSON.stringify(message));
     try {
-      await post('message', message, selected);
+      await post('message', { id: message.id, text: message.text, ...(attachments.length ? { attachments: attachments.map(({ filename, data }) => ({ filename, data })) } : {}) }, selected);
+      if (JSON.stringify(fileDrafts.get(selected) || []) === attachmentKey) {
+        await storedFiles(selected, []);
+        fileDrafts.set(selected, []);
+        if (run === selected) renderFiles();
+      }
       storage.removeItem(key);
       // The operator may have typed a newer draft while this send was pending.
       if (storage.getItem('research-draft:' + selected) === text) storage.removeItem('research-draft:' + selected);
