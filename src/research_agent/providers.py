@@ -4,7 +4,7 @@ from typing import Protocol
 
 from firecrawl import FirecrawlError
 from firecrawl.v2.client import FirecrawlClient
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 from openai.types.responses.response_create_params import (
     ResponseCreateParamsNonStreaming,
 )
@@ -15,6 +15,12 @@ from research_agent.models import Capture, Entry, Settings
 from research_agent.urls import public_url
 
 CREATE_PARAMS = TypeAdapter(ResponseCreateParamsNonStreaming)
+
+
+class ProviderFailure(RuntimeError):
+    def __init__(self, kind: str, retryable: bool, delay: float = 1.0) -> None:
+        super().__init__(kind)
+        self.kind, self.retryable, self.delay = kind, retryable, delay
 
 
 class Model(Protocol):
@@ -34,14 +40,31 @@ class OpenAIModel:
             params["input"] = list(items)
         try:
             with OpenAI(
-                api_key=self.api_key, timeout=self.timeout, max_retries=1
+                api_key=self.api_key, timeout=self.timeout, max_retries=0
             ) as client:
                 return client.responses.create(**params).model_dump(mode="json")
         except (APIConnectionError, APIStatusError) as exc:
             code = exc.status_code if isinstance(exc, APIStatusError) else None
-            # Do not log provider bodies/headers, which may echo private inputs.
-            raise RuntimeError(
-                f"OpenAI request failed ({type(exc).__name__}, status={code}); verify configured model, limits and credentials. Input was not truncated."
+            delay = 1.0
+            if isinstance(exc, APIStatusError):
+                try:
+                    delay = min(
+                        5.0,
+                        max(0.0, float(exc.response.headers.get("retry-after", "1"))),
+                    )
+                except ValueError:
+                    pass
+            kind = (
+                "timed out"
+                if isinstance(exc, APITimeoutError)
+                else f"{type(exc).__name__} (status={code})"
+            )
+            raise ProviderFailure(
+                kind,
+                isinstance(exc, APIConnectionError)
+                or code == 429
+                or (code is not None and code >= 500),
+                delay,
             ) from exc
 
 

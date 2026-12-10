@@ -1,6 +1,7 @@
 """One tool-calling agent; LangGraph checkpoints contain only transcript references."""
 
 import json
+import time
 from pathlib import Path
 from typing import TypedDict
 
@@ -16,6 +17,7 @@ from research_agent.conversation import (
     mark_included,
     pending,
 )
+from research_agent.costs import estimate
 from research_agent.errors import ToolInputError
 from research_agent.events import Activity
 from research_agent.lifecycle import await_continuation
@@ -24,7 +26,7 @@ from research_agent.models import (
     ContinuationRequest,
     Run,
 )
-from research_agent.providers import Model
+from research_agent.providers import Model, ProviderFailure
 from research_agent.requests import JSON_ITEMS, assemble_request
 from research_agent.storage import (
     JSON_OBJECT,
@@ -52,6 +54,7 @@ def run_agent(
         raise ValueError(
             "Historical workflow is view-only; start a new product-research run"
         )
+    retry_previous = bool(run.error)
     display = display or Activity(directory)
     if run.waiting and not pending(directory):
         return
@@ -218,7 +221,11 @@ def run_agent(
                 raise ValueError(
                     f"Complete model input is {request_bytes} UTF-8 bytes; max_input_bytes is {run.settings.max_input_bytes}. Nothing truncated. Run incomplete; resume with --max-input-bytes to raise the application size limit. This does not guarantee the request fits the model context."
                 )
-            if run.model_calls >= run.settings.max_model_calls:
+            reserved = (
+                local_path(directory, request_name + ".call.json").exists()
+                and not retry_previous
+            )
+            if run.model_calls >= run.settings.max_model_calls and not reserved:
                 if run.continuation is None or run.continuation.status == "applied":
                     run.continuation = ContinuationRequest(
                         request_id=f"exhausted-{run.model_calls}",
@@ -233,20 +240,90 @@ def run_agent(
                 raise ValueError(
                     f"Model-call limit exhausted; {run.stage} incomplete. Resume with a higher --max-model-calls to continue explicitly."
                 )
+            if reserved:
+                request = read_json(directory, request_name)
             save_json(directory, request_name + ".history.json", {"history": history})
             save_json(directory, request_name, request)
-            run.model_calls += 1
+            reservation = request_name + ".call.json"
+            if local_path(directory, reservation).exists() and not retry_previous:
+                number = int(str(read_json(directory, reservation)["number"]))
+            else:
+                number = run.model_calls + 1
+                save_json(directory, reservation, {"number": number})
+            run.model_calls = max(run.model_calls, number)
             save_json(
                 directory, f"debug/call-{run.model_calls:04d}.request.json", request
             )
             save_run(directory, run)
             check_stop(directory)
             mark_included(directory, history, run.model_calls)
-            display.model_call(run.model_calls, run.settings.model)
-            response = model.generate(request)
-            save_json(
-                directory, f"debug/call-{run.model_calls:04d}.response.json", response
-            )
+            raw_name = f"debug/call-{number:04d}.response.json"
+            if local_path(directory, raw_name).exists():
+                response = read_json(directory, raw_name)
+            else:
+                for attempt in (1, 2):
+                    attempt_name = f"debug/call-{number:04d}.attempt-{attempt}.json"
+                    if local_path(directory, attempt_name).exists():
+                        raise RuntimeError(
+                            "Interrupted or failed attempt sequence. Progress saved. Send a new message to retry."
+                        )
+                    check_stop(directory)
+                    save_json(
+                        directory,
+                        attempt_name,
+                        {"status": "started", "call": number, "attempt": attempt},
+                    )
+                    display.event(
+                        "Model call",
+                        f"{number} · Attempt {attempt}/2",
+                        {"Model": run.settings.model},
+                    )
+                    try:
+                        response = model.generate(request)
+                    except ProviderFailure as exc:
+                        save_json(
+                            directory,
+                            attempt_name,
+                            {"status": exc.kind, "call": number, "attempt": attempt},
+                        )
+                        if attempt == 2 or not exc.retryable:
+                            message = (
+                                (
+                                    "Both attempts failed"
+                                    if attempt == 2
+                                    else "Attempt failed"
+                                )
+                                + f" ({exc.kind}) · Progress saved. Send a message to retry. Input was not truncated."
+                            )
+                            display.event("Model error", message)
+                            raise RuntimeError(message) from exc
+                        display.event(
+                            "Model retry",
+                            f"Attempt 1 {exc.kind} · Retrying, attempt 2/2",
+                        )
+                        deadline = time.monotonic() + min(5.0, max(0.0, exc.delay))
+                        while time.monotonic() < deadline:
+                            check_stop(directory)
+                            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+                        check_stop(directory)
+                        continue
+                    response["cost_estimate"] = estimate(
+                        run.settings.model, response.get("usage")
+                    )
+                    save_json(directory, raw_name, response)
+                    save_json(
+                        directory,
+                        attempt_name,
+                        {"status": "response", "call": number, "attempt": attempt},
+                    )
+                    display.event(
+                        "Model cost",
+                        f"Call {number} · Attempt {attempt}/2",
+                        response["cost_estimate"]
+                        if isinstance(response["cost_estimate"], dict)
+                        else {},
+                    )
+                    break
             display.model_result(response.get("usage"))
             if response.get("status") != "completed":
                 details = response.get("incomplete_details")

@@ -32,7 +32,7 @@ const state = company => ({ run: { version: 4, stage: 'product_research', resear
   firstEntry.open = true; firstEntry.ontoggle();
   assert.equal(timers.length, 1); timers.shift()();
   await respond('/api/runs', { runs: ['A', 'B'] });
-  await respond('/api/state?run=A', state('Q2'));
+  await respond('/api/state?run=A', { ...state('Q2'), model_cost: { usd: 1.25, missing: ["Usage unavailable"], historical_repriced: 2, attempts: 3, timeouts: 1 } });
   await respond('/api/events?run=A&offset=100', { events: [{ name: 'two', kind: 'Tool', details: {} }], offset: 200 });
   assert.equal(nodes.events.children.length, 2);
   assert.equal(nodes.events.children[0], firstEntry, 'polling must retain expanded DOM entries');
@@ -40,6 +40,10 @@ const state = company => ({ run: { version: 4, stage: 'product_research', resear
   assert.equal(nodes.title.textContent, 'Q2');
   assert.ok(nodes.metrics.textContent.startsWith('Product research ·'));
   assert.ok(nodes.metrics.textContent.includes('Pages 2/20'));
+  assert.ok(nodes.metrics.textContent.includes('Est. model cost $1.25'));
+  for (const label of ['Usage unavailable', 'Historical usage', 'attempts', 'timeouts', 'partial estimate']) {
+    assert.ok(!nodes.metrics.textContent.includes(label));
+  }
   timers.shift()(); await respond('/api/runs', { runs: ['A', 'B'] });
   app.selectRun('B'); app.selectRun('A');
   assert.equal(pending.length, 1, 'selection must not start an overlapping poll');

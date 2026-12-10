@@ -42,7 +42,7 @@ def test_openai_sdk_sends_exact_model_and_tools(
         )
 
     def client(**kwargs: object) -> OpenAI:
-        assert kwargs == {"api_key": "fake-key", "timeout": 12, "max_retries": 1}
+        assert kwargs == {"api_key": "fake-key", "timeout": 12, "max_retries": 0}
         return OpenAI(
             api_key="fake-key",
             http_client=httpx.Client(transport=httpx.MockTransport(respond)),

@@ -45,7 +45,7 @@ def test_start_and_resume_cli_with_fake_providers(
     output = capsys.readouterr().out
     assert "Product research complete" in output
     assert "Skill · product_research" in output
-    assert "Model call · 1 · explicit-test-model" in output
+    assert "Model call · 1 · Attempt 1/2" in output
     assert "Tool · read_page" in output
     assert "url: https://example.com/product" in output
     assert "Tool result · build_site_index" in output

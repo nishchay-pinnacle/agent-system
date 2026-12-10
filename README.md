@@ -193,3 +193,20 @@ node tests/dashboard_navigation.cjs
 
 Tests use fake providers and temporary storage, with real SQLite checkpoints. Live
 paid research is separate and requires explicit authorization.
+
+Model estimates and retries: the header shows reported tokens and estimated USD.
+Provider attempts and retry failures remain visible in chat activity. `src/research_agent/costs.py` contains exact
+model IDs and standard USD-per-million rates. New response records freeze their
+applied rates; historical responses are estimated read-only using current rates
+with that provenance retained in the API. When no estimate is available, the header
+says so. Cached input
+is subtracted from ordinary input; reasoning output is not charged twice.
+Timeouts without usage contribute $0 by product policy, not a billing guarantee.
+Estimates exclude Firecrawl, cache-write surcharges and nonstandard service tiers.
+
+Each logical call allows two provider attempts total (SDK retries disabled).
+Only transient transport, timeout, rate-limit and server errors retry, with at
+most five seconds of interruptible backoff. Stop prevents a subsequent attempt.
+Failures preserve progress; Send or explicit CLI resume can start a new sequence.
+Restart alone never does. Calls remains the logical allowance counter; attempts
+are recorded separately under `debug/call-NNNN.attempt-N.json`.

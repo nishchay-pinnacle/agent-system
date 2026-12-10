@@ -14,6 +14,7 @@ from pydantic import JsonValue
 
 from research_agent.artifacts import profile_is_complete
 from research_agent.conversation import Message, messages
+from research_agent.costs import totals
 from research_agent.models import ContinuationDecision, Run
 from research_agent.storage import (
     JSON_OBJECT,
@@ -82,6 +83,7 @@ def state(directory: Path, *, bodies: bool = True) -> dict[str, JsonValue]:
     return {
         "run": read_json(directory, "run.json"),
         "research_complete": profile_is_complete(directory),
+        "model_cost": totals(directory),
         "questions": optional("questions.json") if bodies else None,
         "context": optional("debug/context.json"),
         "firecrawl": optional("debug/firecrawl-counts.json"),

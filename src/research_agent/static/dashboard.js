@@ -67,7 +67,7 @@ export function createDashboard({
       $('title').textContent = run ? 'Loading research…' : 'Research workspace';
       $('scope').textContent = run ? 'Opening saved conversation' : 'Select a campaign or start new research';
       $('status').textContent = run ? 'Loading' : 'No run selected';
-      $('metrics').textContent = '';
+    $('metrics').textContent = '';
       return;
     }
     $('title').textContent = saved.inputs?.company || 'Saved research';
@@ -80,8 +80,10 @@ export function createDashboard({
     const pages = ['research', 'product_research'].includes(saved.stage)
       ? ` · Pages ${saved.research_page_attempts}/${saved.research_page_budget}` : '';
     const completion = snapshot.research_complete ? ' · Profile completed' : ' · Research incomplete';
+    const cost = snapshot.model_cost;
+    const costLabel = cost ? ` · ${cost.missing.length && !cost.usd ? 'Est. model cost unavailable' : 'Est. model cost $' + cost.usd.toFixed(2)}` : '';
     const tokens = usage.reduce((total, call) => total + (call.input_tokens || 0) + (call.output_tokens || 0), 0);
-    $('metrics').textContent = `${saved.stage === 'product_research' ? 'Product research' : saved.stage} · Calls ${saved.model_calls}/${saved.settings?.max_model_calls}${pages} · ${tokens.toLocaleString()} reported tokens${completion}`;
+    $('metrics').textContent = `${saved.stage === 'product_research' ? 'Product research' : saved.stage} · Calls ${saved.model_calls}/${saved.settings?.max_model_calls}${pages} · ${tokens.toLocaleString()} reported tokens${costLabel}${completion}`;
   }
 
   function selectView(selected) {
